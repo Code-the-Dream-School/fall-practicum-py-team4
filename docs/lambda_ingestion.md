@@ -36,10 +36,10 @@ Secrets are fetched at invocation time from SSM and are not logged. The handler 
 The package includes the `pipeline` and `contracts` source trees and only the Lambda-specific Python dependencies. Native dependencies must be built for the same operating system, Python version, and CPU architecture as the Lambda. For the standard `x86_64` Python 3.12 runtime, run from the repository root:
 
 ```sh
-docker run --rm --platform linux/amd64 \
+docker run --rm --platform linux/amd64 --entrypoint python \
   -v "$PWD":/var/task -w /var/task/services/pipeline \
   public.ecr.aws/lambda/python:3.12 \
-  python build_lambda_package.py
+  build_lambda_package.py
 ```
 
 For an `arm64` Lambda, use `--platform linux/arm64` instead. The generated ZIP is `services/pipeline/build/city_air_tracker_lambda.zip`; upload it through the Lambda console, AWS CLI, or your deployment pipeline. Re-run the command after changing application code or `requirements-lambda.txt`.
