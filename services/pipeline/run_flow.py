@@ -40,13 +40,23 @@ if __name__ == "__main__":
         default=None,
         help="Max number of dates to process (only used when --phase is 'etl' or 'all'). Defaults to None"
     )
+    parser.add_argument(
+        "--max-batches",
+        type=int,
+        default=None,
+        help="Max number of batches to process (only used when --phase is 'enrichment' or 'all'). Defaults to None.",
+    )
     
     args = parser.parse_args()
 
     if (args.mode is not None or args.cities is not None or args.max_dates is not None) and args.phase == "enrichment":
         parser.error("--mode --cities and --max-dates can only be used when --phase is 'etl' or 'all'.")
+    if args.max_batches is not None and args.phase == "etl":
+        parser.error("--max-batches can only be used when --phase is 'enrichment' or 'all'.")
     if args.max_dates is not None and args.max_dates <= 0:
         parser.error("--max-dates can only be a positive integer.")
+    if args.max_batches is not None and args.max_batches <= 0:
+        parser.error("--max-batches must be a positive integer.")
 
     if args.phase in ("etl", "all"):
         from pipeline.orchestration.flow import main_etl_flow
@@ -58,4 +68,4 @@ if __name__ == "__main__":
     if args.phase in ("enrichment", "all"):
         from pipeline.orchestration.flow import llm_enrichment_flow
         print("Running Phase 2: LLM Enrichment Flow...")
-        llm_enrichment_flow()
+        llm_enrichment_flow(max_batches=args.max_batches)

@@ -255,15 +255,14 @@ def load_gold_air_data_task(data) -> dict:
     return load_gold_air_data(client, data)
 
 # Enrich LLM
-@task(
-    retries=2,
+@task(retries=2,
     retry_delay_seconds=[15, 60],
     retry_condition_fn=is_transient_error,
     name="LLM Enrichment",
     on_completion=[log_task_success],
     on_failure=[log_task_failure]
 )
-def llm_enrichment_task() -> dict:
+def llm_enrichment_task(max_batches: int | None = None) -> dict:
     """Enrichs data using LLM"""
     client = get_supabase_client()
-    return run_enrichment(client)
+    return run_enrichment(client, max_batches)
