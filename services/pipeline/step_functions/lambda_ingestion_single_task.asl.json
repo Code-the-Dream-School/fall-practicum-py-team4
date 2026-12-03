@@ -1,0 +1,46 @@
+{
+  "Comment": "Run the existing city-air ingestion Lambda as one Step Functions task.",
+  "StartAt": "RunIngestion",
+  "States": {
+    "RunIngestion": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "REPLACE_WITH_LAMBDA_FUNCTION_ARN",
+        "Payload.$": "$"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "OutputPath": "$.Payload",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.pipeline_error",
+          "Next": "IngestionFailed"
+        }
+      ],
+      "Next": "IngestionSucceeded"
+    },
+    "IngestionSucceeded": {
+      "Type": "Succeed"
+    },
+    "IngestionFailed": {
+      "Type": "Fail",
+      "ErrorPath": "$.pipeline_error.Error",
+      "CausePath": "$.pipeline_error.Cause"
+    }
+  }
+}
