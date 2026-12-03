@@ -6,11 +6,11 @@ To enforce least-privilege access across both the batch ETL pipeline and the Str
 
 ### 1. Developers (`POWERUSER` Group & `EtlDeployRole`)
 
-* **Who:** Team IAM users in the `POWERUSER` user group using their standard AWS credentials for console access and dashboard operations, and assuming `EtlDeployRole` (`arn:aws:iam::037590970192:role/EtlDeployRole`) via short-lived STS credentials for batch ETL updates.
+* **Who:** Team IAM users in the `POWERUSER` user group using their standard AWS credentials for console access, dashboard operations, and ETL scheduling/observability, and assuming `EtlDeployRole` (`arn:aws:iam::037590970192:role/EtlDeployRole`) via short-lived STS credentials for batch ETL image pushes and function deployments.
 
 * **Can Access:**
 
-  * **Baseline Human & Console Access (`POWERUSER` + `LambdaReadOnlyConsoleAccess`):** AWS Console login via the account IAM sign-in URL, self-service password management, CloudTrail event lookup, and read-only Lambda console visibility (`lambda:ListFunctions`, `lambda:GetFunction`, `lambda:GetFunctionConfiguration`, `lambda:ListTags`) for monitoring without write/deploy privileges.
+  * **Baseline Human & Console Access (`POWERUSER` + `LambdaReadOnlyConsoleAccess`):** AWS Console login via the account IAM sign-in URL, self-service password management, CloudTrail event lookup, and read-only Lambda console visibility (`lambda:ListFunctions`, `lambda:GetFunction`, `lambda:GetFunctionConfiguration`, `lambda:ListTags`) for monitoring without code/configuration write privileges.
 
   * **Direct Dashboard Operations & Observability (`DashboardTeamAccess` inline policy on `POWERUSER`):** Grants teammates direct permissions using their default AWS credentials (no `sts:AssumeRole` required) to:
 
@@ -20,7 +20,15 @@ To enforce least-privilege access across both the batch ETL pipeline and the Str
 
     * **Push Dashboard Container Images:** Authenticate to ECR (`ecr:GetAuthorizationToken`) and push/inspect images in `arn:aws:ecr:us-east-2:037590970192:repository/fall-practicum-py-team4-dashboard`.
 
-  * **Scoped ETL Deployment Access (`EtlDeployRole` via `sts:AssumeRole`):** Short-lived session tokens (`--profile etl-deploy`) scoped strictly to:
+  * **Direct ETL Scheduling, Test Invocation & Observability (`EtlScheduleAndObservabilityAccess` inline policy on `POWERUSER`):** Grants teammates direct permissions using their default AWS credentials (no `sts:AssumeRole` required) to:
+
+    * **Manage EventBridge Schedules:** List, inspect, create, update, enable, pause (`DisableRule`), and delete EventBridge rules and targets in `us-east-2` (`events:ListRules`, `events:DescribeRule`, `events:ListTargetsByRule`, `events:PutRule`, `events:PutTargets`, `events:EnableRule`, `events:DisableRule`, `events:RemoveTargets`, `events:DeleteRule`), and attach/remove the `events.amazonaws.com` invocation resource policy on `arn:aws:lambda:us-east-2:037590970192:function:etl-pipeline` (`lambda:GetPolicy`, `lambda:AddPermission`, `lambda:RemovePermission`).
+
+    * **Run Manual Test Invocations:** Manually invoke `arn:aws:lambda:us-east-2:037590970192:function:etl-pipeline` (`lambda:InvokeFunction`) directly from the AWS Console or CLI to compare manual runs against scheduled EventBridge runs.
+
+    * **Inspect Lambda Logs, Metrics & Alarms:** Read/filter CloudWatch log streams in `arn:aws:logs:us-east-2:037590970192:log-group:/aws/lambda/etl-pipeline:*` (`logs:DescribeLogGroups`, `logs:DescribeLogStreams`, `logs:GetLogEvents`, `logs:FilterLogEvents`) and inspect CloudWatch metrics and alarms (`cloudwatch:GetMetricData`, `cloudwatch:GetMetricStatistics`, `cloudwatch:ListMetrics`, `cloudwatch:DescribeAlarms`).
+
+  * **Scoped ETL Deployment Access (`EtlDeployRole` via `sts:AssumeRole`):** Short-lived session tokens (`--profile etl-deploy`) required for all ETL code and infrastructure deployments, scoped strictly to:
 
     * Pushing container images to `arn:aws:ecr:us-east-2:037590970192:repository/fall-practicum-py-team4` (`ecr:GetAuthorizationToken`, layer upload, and `ecr:PutImage`).
 
@@ -28,11 +36,11 @@ To enforce least-privilege access across both the batch ETL pipeline and the Str
 
     * Passing only the ETL runtime execution role (`iam:PassRole` on `arn:aws:iam::037590970192:role/EtlLambdaRole`).
 
-* **Restrictions:** Long-lived IAM user CLI access keys cannot touch `etl-pipeline` without assuming `EtlDeployRole`. Developers cannot modify IAM roles or policies, read SSM Parameter Store secrets directly, or push/modify unrelated AWS resources. Secrets are never hardcoded in repositories or container images.
+* **Restrictions:** Long-lived IAM user credentials cannot push ETL container images, update `etl-pipeline` code or runtime configuration (`memory`, `timeout`, `CMD`), or bind `EtlLambdaRole` without assuming `EtlDeployRole`. Developers cannot modify IAM roles or policies, read SSM Parameter Store secrets directly, or push/modify unrelated AWS resources. Secrets are never hardcoded in repositories or container images.
 
 ### 2. Runtime Execution — Batch ETL (`etl-pipeline` AWS Lambda & `EtlLambdaRole`)
 
-* **Who / What:** The `etl-pipeline` container Lambda function (`512 MB` memory, `300s` timeout, `x86_64`) assuming `EtlLambdaRole` (`arn:aws:iam::037590970192:role/EtlLambdaRole`) at runtime.
+* **Who / What:** The `etl-pipeline` container Lambda function (`512 MB` memory, `900s` timeout, `x86_64`) assuming `EtlLambdaRole` (`arn:aws:iam::037590970192:role/EtlLambdaRole`) at runtime.
 
 * **Can Access:**
 
@@ -72,11 +80,13 @@ To enforce least-privilege access across both the batch ETL pipeline and the Str
 
 ### 5. Automation, Monitoring & Cost Protection
 
-* **Amazon EventBridge:** Scheduled trigger rule granted explicit resource-based permission (`lambda:InvokeFunction`) solely to invoke `etl-pipeline` on its batch schedule (kept `Disabled` during migration until the Prefect-free handler image is pushed).
+* **Amazon EventBridge:** Scheduled trigger rules managed by developers via `EtlScheduleAndObservabilityAccess` on `POWERUSER`, paired with an explicit resource-based permission (`lambda:InvokeFunction` from `events.amazonaws.com`) scoped solely to invoke `etl-pipeline` on its batch schedule (kept modest to stay within AWS Free Tier limits).
 
 * **Amazon CloudWatch Alarms & Logging:**
 
   * Monitors the `etl-pipeline` Lambda `Errors` metric (`Sum >= 1` over 5 minutes) and triggers an SNS email notification if an execution fails, protecting against silent pipeline outages.
+
+  * Developers can inspect `/aws/lambda/etl-pipeline` log streams and CloudWatch metric graphs directly under their `POWERUSER` credentials to verify healthy vs. failed runs.
 
   * Container Insights monitoring on `py4-dashboard-cluster` is disabled to avoid extra CloudWatch custom metric and performance log ingestion charges while retaining standard service metrics and `/ecs/py4-dashboard-task` container logs.
 
@@ -86,17 +96,15 @@ To enforce least-privilege access across both the batch ETL pipeline and the Str
 
 * **AWS Budgets:** Configured with a **\$10.00 monthly cost threshold alarm** to alert the team early against unexpected Lambda, Fargate, ECR, or CloudWatch spend.
 
----
-
 ## Local Developer CLI & Docker Build Setup
 
 *(All CLI commands below use standard **Bash** syntax, compatible with macOS, Linux, WSL, and Windows Git Bash.)*
 
 ### 1. Configure `~/.aws/config` for Role Assumption
 
-Dashboard commands use `[default]` directly via the `POWERUSER` group's `DashboardTeamAccess` policy, while ETL Lambda deployments assume `EtlDeployRole` via `[profile etl-deploy]`:
+Dashboard commands, EventBridge schedule management, and Lambda log/test operations use `[default]` directly via the `POWERUSER` group's inline policies, while ETL image pushes and Lambda code/configuration deployments assume `EtlDeployRole` via `[profile etl-deploy]`:
 
-```ini
+```
 [default]
 region = us-east-2
 output = json
@@ -106,53 +114,77 @@ role_arn = arn:aws:iam::037590970192:role/EtlDeployRole
 source_profile = default
 region = us-east-2
 output = json
+
 ```
 
 ### 2. Configure `amazon-ecr-credential-helper` (`ecr-login`)
 
 Map the account ECR registry under `credHelpers` in `~/.docker/config.json` so `docker push` fetches short-lived ECR tokens automatically via active AWS CLI credentials (do **not** run `docker login`, as `ecr-login` intentionally leaves credential storage unimplemented):
 
-```json
+```
 {
   "credsStore": "desktop",
   "credHelpers": {
     "037590970192.dkr.ecr.us-east-2.amazonaws.com": "ecr-login"
   }
 }
+
 ```
 
-### 3. Build & Push Batch ETL Lambda Images (`fall-practicum-py-team4`)
+### 3. Build, Test & Push Batch ETL Lambda Images (`fall-practicum-py-team4`)
 
-1. **Build a Lambda-Compatible Image & Push to ECR:**
-   Sets the active shell session to the short-lived `etl-deploy` STS profile (used automatically by `ecr-login`), builds a single-architecture `linux/amd64` image without multi-manifest OCI provenance/SBOM attestations (which Lambda rejects with `InvalidParameterValueException`), and pushes it to ECR:
-   ```bash
-   export AWS_PROFILE=etl-deploy
+1. **Build a Lambda-Compatible Image Locally:**
+   Builds a single-architecture `linux/amd64` image without multi-manifest OCI provenance/SBOM attestations (which Lambda rejects with `InvalidParameterValueException`) and loads it into your local Docker daemon (`--load`) instead of pushing immediately:
+
+   ```
    docker buildx build \
      --platform linux/amd64 \
      --provenance=false \
      --sbom=false \
      -t 037590970192.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4:latest \
-     --push .
+     --load .
+   
    ```
 
-2. **Deploy the New Image Digest to `etl-pipeline`:**
+2. **Test the Lambda Container Locally:**
+   Overrides the container entrypoint with `python` to verify that the handler module and function resolve cleanly inside the built image:
+
+   ```
+   docker run --rm --entrypoint python \
+     037590970192.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4:latest \
+     -c "from pipeline.orchestration.lambda_handler import FUNCTION_NAME; print(lambda_handler)"
+   
+   ```
+
+3. **Push the Tested Image to ECR:**
+   Sets the active shell session to the short-lived `etl-deploy` STS profile (used automatically by `ecr-login`) and pushes the verified local image to ECR:
+
+   ```
+   docker push 037590970192.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4:latest
+   ```
+
+4. **Deploy the New Image Digest to `etl-pipeline`:**
    Because AWS Lambda stays locked to its previous `@sha256:` digest even after `:latest` is overwritten in ECR, run `update-function-code` to swap the function onto the newly pushed build:
-   ```bash
+
+   ```
    aws lambda update-function-code \
      --function-name etl-pipeline \
      --image-uri 037590970192.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4:latest \
      --profile etl-deploy \
      --region us-east-2
+   
    ```
 
-3. **Verify the Function Update Completed:**
+5. **Verify the Function Update Completed:**
    Lambda swaps container images asynchronously. Poll `get-function` until `State` reads `"Active"` and `LastUpdateStatus` reads `"Successful"` (confirming `300`s timeout and `512` MB memory) before triggering a test run:
-   ```bash
+
+   ```
    aws lambda get-function \
      --function-name etl-pipeline \
      --query "Configuration.{State:State,LastUpdateStatus:LastUpdateStatus,Timeout:Timeout,MemorySize:MemorySize}" \
      --profile etl-deploy \
      --region us-east-2
+   
    ```
 
 ### 4. Build, Test & Push Streamlit Dashboard Images (`fall-practicum-py-team4-dashboard`)
@@ -160,15 +192,19 @@ Map the account ECR registry under `credHelpers` in `~/.docker/config.json` so `
 *(Note: Keep `SUPABASE_URL` and `SUPABASE_KEY` unquoted in the root `.env` file so `docker run --env-file` passes clean strings without literal quote characters. Ensure `AWS_PROFILE` is unset or set to `default` so `ecr-login` uses your `POWERUSER` credentials.)*
 
 1. **Build & Sanity-Check Locally** (from `services/pipeline/dashboard`):
-   ```bash
+
+   ```
    docker build -f Docker.dashboard -t city-air-dashboard .
    docker run --rm -p 8501:8501 --env-file ../../../.env city-air-dashboard
+   
    ```
 
 2. **Tag & Push as `:latest` to ECR:**
-   ```bash
+
+   ```
    docker tag city-air-dashboard:latest 037590970192.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4-dashboard:latest
    docker push 037590970192.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4-dashboard:latest
+   
    ```
 
    * **How updates take effect:** Because `py4-dashboard-task-service-k8ei2rie` stays scaled to `0` between sessions, scaling it back to `1` (`--desired-count 1`) automatically launches a fresh Fargate task using the newly pushed `:latest` image—no new task definition revision is required. *(If you ever push `:latest` while a task is already running at `desired-count 1`, append `--force-new-deployment` to `aws ecs update-service` to cycle the container.)*
@@ -177,7 +213,7 @@ Map the account ECR registry under `credHelpers` in `~/.docker/config.json` so `
 
 ### 5. Start, Inspect, View Logs & Stop the ECS Fargate Dashboard (`py4-dashboard-cluster`)
 
-```bash
+```
 # 1. Start the dashboard service (1 Fargate task, automatically pulling :latest)
 aws ecs update-service --cluster py4-dashboard-cluster --service py4-dashboard-task-service-k8ei2rie --desired-count 1 --region us-east-2
 
@@ -197,7 +233,7 @@ aws ecs update-service --cluster py4-dashboard-cluster --service py4-dashboard-t
 
 Both ECR repositories (`fall-practicum-py-team4-dashboard` and `fall-practicum-py-team4`) enforce the following lifecycle rule to purge untagged/older images beyond the 3 most recent pushes:
 
-```bash
+```
 cat << 'EOF' > lifecycle.json
 {
   "rules": [
