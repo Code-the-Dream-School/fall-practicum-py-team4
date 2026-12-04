@@ -6,7 +6,7 @@ from postgrest.exceptions import APIError
 from pipeline.llm_enrich.openrouter_client import OpenRouterRateLimited
 
 from pipeline.utils.planner import AirPollutionPlanner
-from pipeline.utils.track_runs import log_task_success, log_task_failure, get_supabase_client
+from pipeline.utils.track_runs import get_supabase_client
 from pipeline.extract.geocoding import geocodes
 from pipeline.extract.geocoding_cache import get_city_from_cache
 from pipeline.extract.extract import extract
@@ -66,9 +66,7 @@ def is_transient_error(_task, _task_run: TaskRun, state: State) -> bool:
 @task(retries=3,
     retry_delay_seconds=10,
     retry_condition_fn=is_transient_error,
-    name="Generate Execution Plan",
-    on_completion=[log_task_success],
-    on_failure=[log_task_failure]
+    name="Generate Execution Plan"
 )
 def generate_execution_plan(cities: list[str], mode: str | None, max_dates_per_city: int | None = None) -> list[dict]:
     """Inspects Supabase to build an execution plan of missing dates per city."""
@@ -78,9 +76,7 @@ def generate_execution_plan(cities: list[str], mode: str | None, max_dates_per_c
 
 # Geocoding Cache
 @task(
-    name="Check Cache for Geocoding Data",
-    on_completion=[log_task_success],
-    on_failure=[log_task_failure]
+    name="Check Cache for Geocoding Data"
 )
 def check_geocoding_cache(city: str) -> dict:
     """Checks for existing geocoding data on the database"""
@@ -93,9 +89,7 @@ def check_geocoding_cache(city: str) -> dict:
     retries=3,
     retry_delay_seconds=10,
     retry_condition_fn=is_transient_error,
-    name="Extract Geocoding Data",
-    on_completion=[log_task_success],
-    on_failure=[log_task_failure]
+    name="Extract Geocoding Data"
 )
 def fetch_geocoding(city: str) -> dict:
     """Extracts Geocoding data from OpenMeteo"""
@@ -108,9 +102,7 @@ def fetch_geocoding(city: str) -> dict:
     retries=3,
     retry_delay_seconds=10,
     retry_condition_fn=is_transient_error,
-    name="Extract Air Pollution Data",
-    on_completion=[log_task_success],
-    on_failure=[log_task_failure]
+    name="Extract Air Pollution Data"
 )
 def fetch_air_pollution(city: str, lat: float, lon: float, date: str) -> dict:
     """Extracts Air Pollution Data from OpenWeather"""
@@ -123,9 +115,7 @@ def fetch_air_pollution(city: str, lat: float, lon: float, date: str) -> dict:
     retries=3,
     retry_delay_seconds=10,
     retry_condition_fn=is_transient_error,
-    name="Load Raw Cities",
-    on_completion=[log_task_success],
-    on_failure=[log_task_failure]
+    name="Load Raw Cities"
 )
 def load_raw_cities_task(data) -> int:
     """Loads Raw City data into Supabase raw_cities"""
@@ -138,9 +128,7 @@ def load_raw_cities_task(data) -> int:
     retries=3,
     retry_delay_seconds=10,
     retry_condition_fn=is_transient_error,
-    name="Load Raw Air Pollution",
-    on_completion=[log_task_success],
-    on_failure=[log_task_failure]
+    name="Load Raw Air Pollution"
 )
 def load_raw_air_pollution_task(data) -> int:
     """Loads Raw Air Pollution Data into Supabase raw_air_pollution"""
@@ -149,7 +137,7 @@ def load_raw_air_pollution_task(data) -> int:
     return inserted_count
 
 # Transform GoldCities
-@task(name="Transform into GoldCities", on_completion=[log_task_success], on_failure=[log_task_failure])
+@task(name="Transform into GoldCities")
 def transform_city(data) -> tuple[dict, int]:
     """Transforms raw city data, returns the gold_cities entry."""
     gold_city = transform_city_data(data)
@@ -157,7 +145,7 @@ def transform_city(data) -> tuple[dict, int]:
     return record_count, gold_city
 
 # Transform GoldAirData
-@task(name="Transform into GoldAirData", on_completion=[log_task_success], on_failure=[log_task_failure])
+@task(name="Transform into GoldAirData")
 def transform_air(data, city_id) -> tuple:
     """Transforms raw air pollution data, returns the records with metadata."""
     transformed_data = transform_air_data(data, city_id)
@@ -168,9 +156,7 @@ def transform_air(data, city_id) -> tuple:
     retries=3,
     retry_delay_seconds=10,
     retry_condition_fn=is_transient_error,
-    name="Fetch Historical Readings",
-    on_completion=[log_task_success],
-    on_failure=[log_task_failure]
+    name="Fetch Historical Readings"
 )
 def fetch_historical(city_id: int, current_batch: list[dict[str, Any]], city_name: str) -> list[dict[str, Any]]:
     """Fetches historical readings from the database."""
@@ -184,7 +170,7 @@ def fetch_historical(city_id: int, current_batch: list[dict[str, Any]], city_nam
     )
             
 # Add Rolling Averages
-@task(retries=0, name="Calculate Rolling Averages", on_completion=[log_task_success], on_failure=[log_task_failure])
+@task(retries=0, name="Calculate Rolling Averages")
 def calculate_rolling_averages(
     full_dataset: list[dict[str, Any]], 
     fields: list[str], 
@@ -230,9 +216,7 @@ def calculate_rolling_averages(
     retries=3,
     retry_delay_seconds=10,
     retry_condition_fn=is_transient_error,
-    name="Load Gold Cities",
-    on_completion=[log_task_success],
-    on_failure=[log_task_failure]
+    name="Load Gold Cities"
 )
 def load_gold_cities_task(data) -> int:
     """Loads Raw City data into Supabase raw_cities"""
@@ -245,9 +229,7 @@ def load_gold_cities_task(data) -> int:
     retries=3,
     retry_delay_seconds=10,
     retry_condition_fn=is_transient_error,
-    name="Load Gold Air Pollution Data",
-    on_completion=[log_task_success],
-    on_failure=[log_task_failure]
+    name="Load Gold Air Pollution Data"
 )
 def load_gold_air_data_task(data) -> dict:
     """Loads gold air pollution data into Supabase raw_cities"""
@@ -258,9 +240,7 @@ def load_gold_air_data_task(data) -> dict:
 @task(retries=2,
     retry_delay_seconds=[15, 60],
     retry_condition_fn=is_transient_error,
-    name="LLM Enrichment",
-    on_completion=[log_task_success],
-    on_failure=[log_task_failure]
+    name="LLM Enrichment"
 )
 def llm_enrichment_task(max_batches: int | None = None) -> dict:
     """Enrichs data using LLM"""
