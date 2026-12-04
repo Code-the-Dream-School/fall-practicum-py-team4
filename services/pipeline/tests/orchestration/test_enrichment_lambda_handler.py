@@ -1,36 +1,9 @@
 
-import os
-from unittest.mock import MagicMock, call
+from unittest.mock import MagicMock
 
 import pytest
 
 from pipeline.orchestration import enrichment_lambda_handler as handler
-
-
-@pytest.fixture
-def configured_env(monkeypatch):
-    monkeypatch.setenv(
-        'SUPABASE_URL_SSM_PARAMETER', 'SUPABASE_URL'
-    )
-    monkeypatch.setenv(
-        'SUPABASE_KEY_SSM_PARAMETER', 'SUPABASE_KEY'
-    )
-    monkeypatch.setenv(
-        'OPENROUTER_API_KEY_SSM_PARAMETER', 'OPENROUTER_API_KEY'
-    )
-    monkeypatch.setenv(
-        'OPENROUTER_MODEL_SSM_PARAMETER', 'OPENROUTER_MODEL'
-    )
-    monkeypatch.setenv('ENRICHMENT_MAX_BATCHES', '24')
-
-    # Restore runtime environment variables after each test.
-    for name in (
-        'SUPABASE_URL',
-        'SUPABASE_KEY',
-        'OPENROUTER_API_KEY',
-        'OPENROUTER_MODEL',
-    ):
-        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
@@ -41,32 +14,16 @@ def context():
 
 
 @pytest.fixture
-def ssm_client(monkeypatch):
-    client = MagicMock()
-
-    secrets = {
-        'SUPABASE_URL': 'https://example.supabase.co',
-        'SUPABASE_KEY': 'test-supabase-key',
-        'OPENROUTER_API_KEY': 'test-openrouter-key',
-        'OPENROUTER_MODEL': 'test-gemma',
-    }
-
-    def get_parameter(Name, WithDecryption):
-        return {
-            'Parameter': {
-                'Value': secrets[Name]
-            }
-        }
-
-    client.get_parameter.side_effect = get_parameter
-
-    boto_client = MagicMock(return_value=client)
+def mocked_configuration(monkeypatch):
+    load_configuration = MagicMock()
 
     monkeypatch.setattr(
-        handler.boto3, 'client', boto_client
+        handler,
+        'load_configuration',
+        load_configuration
     )
 
-    return client
+    return load_configuration
 
 
 @pytest.fixture
@@ -78,111 +35,16 @@ def mocked_tracking(monkeypatch):
     track_run.return_value.__exit__.return_value = False
 
     monkeypatch.setattr(
-        handler, 'track_run', track_run
-    )
-
-    # Bypass the STEP tracking decorator so handler tests
-    # do not make actual Supabase audit requests.
-    monkeypatch.setattr(
         handler,
-        '_execute_enrichment',
-        handler._execute_enrichment.__wrapped__
+        'track_run',
+        track_run
     )
 
     return track_run, tracker
 
 
-# SSM parameter retrieval
-
-def test_read_ssm_parameter(configured_env, ssm_client):
-    result = handler._read_ssm_parameter(
-        ssm_client,
-        'SUPABASE_URL_SSM_PARAMETER'
-    )
-
-    assert result == 'https://example.supabase.co'
-
-    ssm_client.get_parameter.assert_called_once_with(
-        Name='SUPABASE_URL',
-        WithDecryption=True
-    )
-
-
-def test_read_ssm_parameter_missing_env(monkeypatch):
-    monkeypatch.delenv(
-        'SUPABASE_URL_SSM_PARAMETER',
-        raising=False
-    )
-
-    client = MagicMock()
-
-    with pytest.raises(
-        ValueError,
-        match='SUPABASE_URL_SSM_PARAMETER is not configured'
-    ):
-        handler._read_ssm_parameter(
-            client,
-            'SUPABASE_URL_SSM_PARAMETER'
-        )
-
-    client.get_parameter.assert_not_called()
-
-
-def test_read_ssm_parameter_empty(configured_env):
-    client = MagicMock()
-
-    client.get_parameter.return_value = {
-        'Parameter': {'Value': ''}
-    }
-
-    with pytest.raises(
-        ValueError,
-        match='SSM parameter SUPABASE_URL is empty'
-    ):
-        handler._read_ssm_parameter(
-            client,
-            'SUPABASE_URL_SSM_PARAMETER'
-        )
-
-
-# Configuration loading
-
-def test_load_configuration(configured_env, ssm_client):
-    handler._load_configuration()
-
-    assert os.environ['SUPABASE_URL'] == (
-        'https://example.supabase.co'
-    )
-
-    assert os.environ['SUPABASE_KEY'] == 'test-supabase-key'
-
-    assert os.environ['OPENROUTER_API_KEY'] == (
-        'test-openrouter-key'
-    )
-
-    assert os.environ['OPENROUTER_MODEL'] == 'test-gemma'
-
-    handler.boto3.client.assert_called_once_with('ssm')
-
-    assert ssm_client.get_parameter.call_args_list == [
-        call(Name='SUPABASE_URL', WithDecryption=True),
-        call(Name='SUPABASE_KEY', WithDecryption=True),
-        call(Name='OPENROUTER_API_KEY', WithDecryption=True),
-        call(Name='OPENROUTER_MODEL', WithDecryption=True),
-    ]
-
-
-# Successful Lambda invocation
-
-def test_lambda_handler_success(
-    monkeypatch,
-    configured_env,
-    ssm_client,
-    context,
-    mocked_tracking
-):
-    track_run, tracker = mocked_tracking
-
+@pytest.fixture
+def supabase_client(monkeypatch):
     client = MagicMock()
 
     monkeypatch.setattr(
@@ -190,6 +52,20 @@ def test_lambda_handler_success(
         'get_supabase_client',
         MagicMock(return_value=client)
     )
+
+    return client
+
+
+# Successful Lambda invocation
+
+def test_lambda_handler_success(
+    monkeypatch,
+    mocked_configuration,
+    context,
+    mocked_tracking,
+    supabase_client
+):
+    track_run, tracker = mocked_tracking
 
     expected = {
         'success': 48,
@@ -205,12 +81,22 @@ def test_lambda_handler_success(
         run_enrichment
     )
 
-    result = handler.lambda_handler({}, context)
+    result = handler.lambda_handler(
+        {'max_batches': 24},
+        context
+    )
 
     assert result == expected
 
+    mocked_configuration.assert_called_once_with((
+        'SUPABASE_URL',
+        'SUPABASE_KEY',
+        'OPENROUTER_API_KEY',
+        'OPENROUTER_MODEL',
+    ))
+
     run_enrichment.assert_called_once_with(
-        client,
+        supabase_client,
         max_batches=24
     )
 
@@ -222,15 +108,62 @@ def test_lambda_handler_success(
     tracker.set_result.assert_called_once_with(expected)
 
 
+# Missing Lambda context
+
+@pytest.mark.parametrize('local_context', [None, object()])
+def test_lambda_handler_missing_context(
+    monkeypatch,
+    mocked_configuration,
+    mocked_tracking,
+    supabase_client,
+    local_context
+):
+    track_run, tracker = mocked_tracking
+
+    expected = {
+        'success': 24,
+        'llm_model': 'test-gemma',
+        'prompt_version': 'v2'
+    }
+
+    run_enrichment = MagicMock(return_value=expected)
+
+    monkeypatch.setattr(
+        handler,
+        'run_enrichment',
+        run_enrichment
+    )
+
+    result = handler.lambda_handler(
+        {'max_batches': 1},
+        local_context
+    )
+
+    assert result == expected
+
+    track_run.assert_called_once_with(
+        process_name='City Air Tracker LLM Enrichment',
+        run_id=None
+    )
+
+    run_enrichment.assert_called_once_with(
+        supabase_client,
+        max_batches=1
+    )
+
+    tracker.set_result.assert_called_once_with(expected)
+
+
 # Missing Supabase client
 
 def test_lambda_handler_missing_supabase_client(
     monkeypatch,
-    configured_env,
-    ssm_client,
+    mocked_configuration,
     context,
     mocked_tracking
 ):
+    _, tracker = mocked_tracking
+
     monkeypatch.setattr(
         handler,
         'get_supabase_client',
@@ -249,26 +182,38 @@ def test_lambda_handler_missing_supabase_client(
         RuntimeError,
         match='Failed to initialize Supabase client'
     ):
-        handler.lambda_handler({}, context)
+        handler.lambda_handler(
+            {'max_batches': 24},
+            context
+        )
 
     run_enrichment.assert_not_called()
+    tracker.set_result.assert_not_called()
 
 
-# Missing max_batches configuration
+# Missing max_batches
 
+@pytest.mark.parametrize(
+    'event',
+    [{}, None, {'max_batches': None}]
+)
 def test_lambda_handler_missing_max_batches(
     monkeypatch,
-    configured_env,
-    ssm_client,
+    mocked_configuration,
     context,
-    mocked_tracking
+    mocked_tracking,
+    supabase_client,
+    event
 ):
-    monkeypatch.delenv(
-        'ENRICHMENT_MAX_BATCHES',
-        raising=False
-    )
+    _, tracker = mocked_tracking
 
-    run_enrichment = MagicMock()
+    expected = {
+        'success': 0,
+        'llm_model': None,
+        'prompt_version': 'v2'
+    }
+
+    run_enrichment = MagicMock(return_value=expected)
 
     monkeypatch.setattr(
         handler,
@@ -276,60 +221,68 @@ def test_lambda_handler_missing_max_batches(
         run_enrichment
     )
 
-    with pytest.raises(
-        KeyError,
-        match='ENRICHMENT_MAX_BATCHES'
-    ):
-        handler.lambda_handler({}, context)
+    result = handler.lambda_handler(event, context)
 
-    run_enrichment.assert_not_called()
+    assert result == expected
+
+    run_enrichment.assert_called_once_with(
+        supabase_client,
+        max_batches=None
+    )
+
+    tracker.set_result.assert_called_once_with(expected)
 
 
-# Invalid max_batches configuration
+# Invalid max_batches
 
 @pytest.mark.parametrize(
     'max_batches',
-    ['abc', '1.5', '']
+    ['abc', '24', '1.5', '', 0, -1, 1.5, True]
 )
 def test_lambda_handler_invalid_max_batches(
     monkeypatch,
-    configured_env,
-    ssm_client,
+    mocked_configuration,
     context,
     mocked_tracking,
+    supabase_client,
     max_batches
 ):
+    _, tracker = mocked_tracking
+
     monkeypatch.setenv(
-        'ENRICHMENT_MAX_BATCHES',
-        max_batches
+        'OPENROUTER_API_KEY',
+        'test-openrouter-key'
     )
 
-    run_enrichment = MagicMock()
-
-    monkeypatch.setattr(
-        handler,
-        'run_enrichment',
-        run_enrichment
+    monkeypatch.setenv(
+        'OPENROUTER_MODEL',
+        'test-gemma'
     )
 
-    with pytest.raises(ValueError):
-        handler.lambda_handler({}, context)
+    with pytest.raises(
+        ValueError,
+        match='max_batches must be a positive integer or None'
+    ):
+        handler.lambda_handler(
+            {'max_batches': max_batches},
+            context
+        )
 
-    run_enrichment.assert_not_called()
+    supabase_client.table.assert_not_called()
+    tracker.set_result.assert_not_called()
 
 
-# SSM failure
+# Configuration failure
 
-def test_lambda_handler_ssm_failure(
+def test_lambda_handler_configuration_failure(
     monkeypatch,
-    configured_env,
-    ssm_client,
+    mocked_configuration,
     context,
     mocked_tracking
 ):
     track_run, tracker = mocked_tracking
 
-    ssm_client.get_parameter.side_effect = RuntimeError(
+    mocked_configuration.side_effect = RuntimeError(
         'SSM unavailable'
     )
 
@@ -345,7 +298,10 @@ def test_lambda_handler_ssm_failure(
         RuntimeError,
         match='SSM unavailable'
     ):
-        handler.lambda_handler({}, context)
+        handler.lambda_handler(
+            {'max_batches': 24},
+            context
+        )
 
     track_run.assert_not_called()
     tracker.set_result.assert_not_called()
@@ -356,21 +312,13 @@ def test_lambda_handler_ssm_failure(
 
 def test_lambda_handler_enrichment_failure(
     monkeypatch,
-    configured_env,
-    ssm_client,
+    mocked_configuration,
     context,
     mocked_tracking,
+    supabase_client,
     caplog
 ):
     _, tracker = mocked_tracking
-
-    client = MagicMock()
-
-    monkeypatch.setattr(
-        handler,
-        'get_supabase_client',
-        MagicMock(return_value=client)
-    )
 
     error = RuntimeError('Enrichment failed')
 
@@ -389,7 +337,10 @@ def test_lambda_handler_enrichment_failure(
     )
 
     with pytest.raises(RuntimeError) as exc_info:
-        handler.lambda_handler({}, context)
+        handler.lambda_handler(
+            {'max_batches': 24},
+            context
+        )
 
     assert exc_info.value is error
 
@@ -400,7 +351,7 @@ def test_lambda_handler_enrichment_failure(
     }
 
     run_enrichment.assert_called_once_with(
-        client,
+        supabase_client,
         max_batches=24
     )
 
