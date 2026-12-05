@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-import boto3
 from supabase import create_client
 
 from pipeline.extract.extract import extract
@@ -86,6 +85,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         load_configuration((
             'SUPABASE_URL',
             'SUPABASE_KEY',
+            'OPENWEATHER_API_KEY'
         ))
         run_id = getattr(context, "aws_request_id", None)
         with track_run("City Air Tracker ETL", run_id=run_id) as run_tracker:
@@ -125,13 +125,12 @@ def _run_pipeline(event: dict[str, Any]) -> dict[str, Any]:
     }
 
     try:
-        ssm_client = boto3.client("ssm")
-        os.environ["OPENWEATHER_API_KEY"] = _read_ssm_parameter(
-            ssm_client, "OPENWEATHER_API_KEY"
-        )
-        supabase_url = _read_ssm_parameter(ssm_client, "SUPABASE_URL")
-        supabase_key = _read_ssm_parameter(ssm_client, "SUPABASE_KEY")
-        supabase_client = create_client(supabase_url, supabase_key)
+        supabase_url = os.environ.get("SUPABASE_URL")
+        supabase_key = os.environ.get("SUPABASE_KEY")
+        if supabase_url and supabase_key:
+            supabase_client = create_client(supabase_url, supabase_key)
+        else:
+            raise ValueError("SUPABASE_URL and SUPABASE_KEY must be configured.")
 
         stage = "load_cities"
         cities = load_cities()

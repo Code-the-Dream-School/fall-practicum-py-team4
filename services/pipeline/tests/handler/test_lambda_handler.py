@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from pipeline.orchestration import lambda_handler as handler
+from pipeline.utils import configuration
 
 
 pytestmark = pytest.mark.unit
@@ -40,7 +41,7 @@ def lambda_dependencies(monkeypatch):
     ssm.get_parameter.side_effect = lambda Name, WithDecryption: {
         "Parameter": {"Value": parameter_values[Name]}
     }
-    monkeypatch.setattr(handler.boto3, "client", Mock(return_value=ssm))
+    monkeypatch.setattr(configuration.boto3, "client", Mock(return_value=ssm))
     monkeypatch.setenv("OPENWEATHER_API_KEY_SSM_PARAMETER", "/app/openweather-key")
     monkeypatch.setenv("SUPABASE_URL_SSM_PARAMETER", "/app/supabase-url")
     monkeypatch.setenv("SUPABASE_KEY_SSM_PARAMETER", "/app/supabase-key")
