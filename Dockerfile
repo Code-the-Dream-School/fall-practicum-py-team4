@@ -18,4 +18,4 @@ COPY . .
 ENV PYTHONPATH="/var/task/services/pipeline/src:/var/task/services/pipeline"
 
 # Point AWS Lambda directly to the handler function (module.path.function_name)
-CMD ["handler.lambda_handler.lambda_handler"]
+CMD ["pipeline.orchestration.lambda_handler.lambda_handler"]
