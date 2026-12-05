@@ -41,18 +41,6 @@ def load_cities(filepath: Path = CITIES_FILE) -> list[str]:
     ]
 
 
-def _read_ssm_parameter(ssm_client: Any, environment_variable: str) -> str:
-    parameter_name = os.getenv(environment_variable)
-    if not parameter_name:
-        raise ValueError(f"Missing required environment variable {environment_variable}.")
-
-    response = ssm_client.get_parameter(Name=parameter_name, WithDecryption=True)
-    value = response.get("Parameter", {}).get("Value")
-    if not value:
-        raise ValueError(f"SSM parameter configured by {environment_variable} is empty.")
-    return value
-
-
 def _parse_event(event: dict[str, Any]) -> tuple[list[str], str, int | None]:
     if not isinstance(event, dict):
         raise ValueError("Lambda event must be a JSON object.")
@@ -62,8 +50,13 @@ def _parse_event(event: dict[str, Any]) -> tuple[list[str], str, int | None]:
         raise ValueError("Event detail must be a JSON object.")
 
     cities = details.get("cities")
+
     if cities is None:
         cities = load_cities()
+
+    if not isinstance(cities, list):
+        logger.exception('Cities not in a list format.')
+        raise ValueError('Cities must be in the format of a list.')
 
     mode = details.get("mode", "incremental")
     if mode not in ("incremental", "backfill"):
@@ -93,7 +86,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             run_tracker.set_result(result["counts"]["load_gold_air_records"])
             return result
     except Exception:
-        logger.exception('Enrichment Lambda failed')
+        logger.exception('ETL Lambda failed')
         raise
 
 
@@ -118,7 +111,7 @@ def _run_pipeline(event: dict[str, Any]) -> dict[str, Any]:
         "status": "RUNNING",
         "mode": mode,
         "max_dates_per_city": max_dates_per_city,
-        "cities": [],
+        "cities": cities,
         "counts": counts,
         "succeeded_cities": [],
         "failed_cities": [],
@@ -133,9 +126,6 @@ def _run_pipeline(event: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("SUPABASE_URL and SUPABASE_KEY must be configured.")
 
         stage = "load_cities"
-        cities = load_cities()
-        if not cities:
-            raise ValueError(f"No cities configured in {CITIES_FILE}.")
         result["cities"] = cities
 
         stage = "planning"
@@ -198,41 +188,6 @@ def _run_pipeline(event: dict[str, Any]) -> dict[str, Any]:
                 city_id = city_data["city_id"]
                 latitude = city_data.get("latitude")
                 longitude = city_data.get("longitude")
-                
-                if (
-                    isinstance(city_id, bool)
-                    or not isinstance(city_id, int)
-                    or city_id < 1
-                ):
-                    raise ValueError(
-                        f"Geocoding cache returned an invalid city_id for '{city}'."
-                    )
-
-                if (
-                    isinstance(latitude, bool)
-                    or not isinstance(latitude, (int, float))
-                ):
-                    raise ValueError(
-                        f"Geocoding cache returned an invalid latitude for '{city}'."
-                    )
-
-                if (
-                    isinstance(longitude, bool)
-                    or not isinstance(longitude, (int, float))
-                ):
-                    raise ValueError(
-                        f"Geocoding cache returned an invalid latitude for '{city}'."
-                    )
-
-                if (
-                    isinstance(longitude, bool)
-                    or not isinstance(longitude, (int, float))
-                    or longitude < -180
-                    or longitude > 180
-                ):
-                    raise ValueError(
-                        f"Geocoding cache returned an invalid city_id for '{city}'."
-                    )
 
                 for target_date in missing_dates:
                     stage = f"extract_air_pollution ({city} @ {target_date})"
