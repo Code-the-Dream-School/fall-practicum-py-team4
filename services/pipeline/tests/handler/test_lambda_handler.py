@@ -1,11 +1,11 @@
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-66 from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from services.pipeline.handler import lambda_handler as handler
+from services.pipeline.src.pipeline.orchestration.lambda_handler import lambda_handler as handler
 
 
 pytestmark = pytest.mark.unit
