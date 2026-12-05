@@ -139,7 +139,7 @@ def test_lambda_handler_plans_and_runs_stages(lambda_dependencies, monkeypatch, 
     ] == [("aqi", 144), ("pm2_5", 144)]
     handler.load_gold_air_data.assert_called_once_with(supabase, expected_gold_rows)
     handler.track_run.assert_called_once_with(
-        "city_air_tracker_pipeline", run_id="lambda-request-id"
+        "City Air Tracker ETL", run_id="lambda-request-id"
     )
     handler.track_run.return_value.__enter__.return_value.set_result.assert_called_once_with(
         2
@@ -302,7 +302,11 @@ def test_planning_failure_is_logged_as_failed(
 
     tracking_error = handler.track_run.return_value.__exit__.call_args.args[1]
     assert tracking_error.partial_result == 0
-    failure = json.loads(caplog.records[-1].message)
+    failure = next(
+        json.loads(record.message)
+        for record in reversed(caplog.records)
+        if record.message.startswith("{")
+    )
     assert failure["status"] == "FAILED"
     assert failure["failed_stage"] == "planning"
 
@@ -317,7 +321,11 @@ def test_lambda_handler_logs_stage_and_reraises_failure(
     with pytest.raises(RuntimeError, match="ETL failed for 1 city"):
         handler.lambda_handler(EVENT, None)
 
-    failure = json.loads(caplog.records[-1].message)
+    failure = next(
+        json.loads(record.message)
+        for record in reversed(caplog.records)
+        if record.message.startswith("{")
+    )
     assert failure["status"] == "FAILED"
     assert failure["failed_stage"] == "extract_air_pollution (new york @ 2025-01-01)"
     assert failure["counts"]["extract_air_pollution"] == 0
