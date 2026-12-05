@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from services.pipeline.src.pipeline.orchestration import lambda_handler as handler
+from pipeline.orchestration import lambda_handler as handler
 
 
 pytestmark = pytest.mark.unit

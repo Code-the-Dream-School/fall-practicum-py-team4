@@ -36,11 +36,6 @@ def main() -> None:
         )
         shutil.copytree(SERVICE_DIR / "contracts", package_dir / "contracts")
         shutil.copytree(
-            SERVICE_DIR / "handler",
-            package_dir / "handler",
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-        )
-        shutil.copytree(
             SERVICE_DIR / "config",
             package_dir / "config",
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),

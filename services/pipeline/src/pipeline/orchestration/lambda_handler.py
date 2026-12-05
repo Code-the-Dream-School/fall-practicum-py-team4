@@ -26,7 +26,10 @@ from pipeline.utils.track_runs_lambda import track_run
 
 logger = logging.getLogger(__name__)
 
-CITIES_FILE = Path(__file__).resolve().parents[1] / "config" / "cities.txt"
+_MODULE_PATH = Path(__file__).resolve()
+CITIES_FILE = _MODULE_PATH.parents[2] / "config" / "cities.txt"
+if not CITIES_FILE.is_file():
+    CITIES_FILE = _MODULE_PATH.parents[3] / "config" / "cities.txt"
 
 
 def load_cities(filepath: Path = CITIES_FILE) -> list[str]:
@@ -83,8 +86,6 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         load_configuration((
             'SUPABASE_URL',
             'SUPABASE_KEY',
-            'OPENROUTER_API_KEY',
-            'OPENROUTER_MODEL',
         ))
         run_id = getattr(context, "aws_request_id", None)
         with track_run("City Air Tracker ETL", run_id=run_id) as run_tracker:

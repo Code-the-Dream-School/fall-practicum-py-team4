@@ -1,6 +1,6 @@
 # AWS Lambda ingestion
 
-`handler.lambda_handler.lambda_handler` is the Lambda entry point. It reads city names from `config/cities.txt`, uses the existing `AirPollutionPlanner` to select missing dates, and calls the existing geocoding/cache, raw-load, gold-city, air-extraction, air-transform, rolling-average, and gold-air loaders. It does not depend on Prefect. A city not already in `gold_cities` is geocoded and inserted before air-pollution processing.
+`pipeline.orchestration.lambda_handler.lambda_handler` is the Lambda entry point. It reads city names from `config/cities.txt`, uses the existing `AirPollutionPlanner` to select missing dates, and calls the existing geocoding/cache, raw-load, gold-city, air-extraction, air-transform, rolling-average, and gold-air loaders. It does not depend on Prefect. A city not already in `gold_cities` is geocoded and inserted before air-pollution processing.
 
 The handler returns a JSON-serializable result with counts for planning, extraction, raw loads, transforms, rolling-average updates, and gold loads. It calculates seven-day averages for AQI and PM2.5 using historical gold readings, applies the current 144-reading minimum, and upserts current readings plus downstream readings whose rolling averages changed. On failure it logs the failed city/stage and partial counts, then re-raises so Lambda and EventBridge report a failed invocation. LLM enrichment is intentionally separate and is not called here.
 
@@ -28,14 +28,14 @@ The same settings may be placed under the EventBridge event's `detail` property.
    - `SUPABASE_KEY_SSM_PARAMETER`
 3. Give the Lambda execution role `ssm:GetParameter` on only those parameter ARNs and `kms:Decrypt` for the customer-managed key if the SecureStrings use one. The role also needs the standard CloudWatch Logs permissions.
 4. Ensure the function can reach OpenWeather and Supabase. If it runs in a private VPC, configure appropriate outbound network access (for example, NAT).
-5. Upload the deployment ZIP, set the handler to `handler.lambda_handler.lambda_handler`, choose a Python runtime matching the package build (Python 3.12), and set an adequate timeout/memory for planning and the planned city/date work.
+5. Upload the deployment ZIP, set the handler to `pipeline.orchestration.lambda_handler.lambda_handler`, choose a Python runtime matching the package build (Python 3.12), and set an adequate timeout/memory for planning and the planned city/date work.
 6. Create an EventBridge schedule rule, choose this Lambda as the target, and provide the planner settings above (or `{}`). Configure the target's retry policy and a dead-letter queue to retain events that exhaust retries.
 
 Secrets are fetched at invocation time from SSM and are not logged. The OpenWeather key is set in the process environment because the extractor reads it there; Supabase credentials are passed directly to the client constructor. The `_SSM_PARAMETER` environment variables remain unchanged across warm Lambda invocations. Do not add a `.env` file to the Lambda package.
 
 ## Build and upload the package
 
-The package includes the `handler`, `pipeline`, `contracts`, and `config` trees and only the Lambda-specific Python dependencies. Native dependencies must be built for the same operating system, Python version, and CPU architecture as the Lambda. For the standard `x86_64` Python 3.12 runtime, run from the repository root:
+The package includes the `pipeline`, `contracts`, and `config` trees and only the Lambda-specific Python dependencies. Native dependencies must be built for the same operating system, Python version, and CPU architecture as the Lambda. For the standard `x86_64` Python 3.12 runtime, run from the repository root:
 
 ```sh
 docker run --rm --platform linux/amd64 --entrypoint python \
