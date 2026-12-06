@@ -38,22 +38,9 @@ def _extract_record_count(result_val) -> int:
     if result_val is None:
         return 0
     
-    # If the task returns an integer directly (load tasks)
-    if isinstance(result_val, int):
+    if isinstance(result_val, int) and not isinstance(result_val, bool):
         return result_val
         
-    # If the task returns a tuple, the first element being the count (transform_city, transform_air, calculate_rolling_averages)
-    if isinstance(result_val, tuple) and len(result_val) > 0:
-        if isinstance(result_val[0], bool):
-            return 0
-        if isinstance(result_val[0], int):
-            return result_val[0]
-        
-    # If the task returns a list
-    if isinstance(result_val, list):
-        return len(result_val)
-
-    # If the task/flow returns an enrichment result dict
     if (
         isinstance(result_val, dict)
         and "llm_model" in result_val
@@ -61,19 +48,6 @@ def _extract_record_count(result_val) -> int:
         and not isinstance(result_val.get("success"), bool)
     ):
         return result_val["success"]
-        
-    # If the task returns a single dictionary
-    if isinstance(result_val, dict):
-        return 1 if result_val else 0
-        
-    # Pandas DataFrames or objects with a .shape attribute
-    if hasattr(result_val, "shape"):
-        shape = result_val.shape
-        return shape[0] if shape else 0
-        
-    # Generic fallback for other sized collections
-    if hasattr(result_val, "__len__") and not isinstance(result_val, (str, bytes)):
-        return len(result_val)
         
     return 0
 
@@ -90,9 +64,9 @@ def _extract_failure_records(error: str | None) -> int:
     return records if isinstance(records, int) and not isinstance(records, bool) else 0
 
 
-def _log_run_result(run_obj, state: State, is_success: bool = True, static_name: str = None, run_type: str = None):
+def _log_run_result(run_obj, state: State, is_success: bool = True, static_name: str = None, run_type: str = 'FLOW'):
     """
-    Unified internal handler to log either flow or task runs to Supabase.
+    Unified internal handler to log either flow runs to Supabase.
     """
     client = get_supabase_client()
     if client is None:
@@ -160,7 +134,7 @@ def _log_run_result(run_obj, state: State, is_success: bool = True, static_name:
             payload["llm_model"] = meta_source["llm_model"]
         if "prompt_version" in meta_source:
             payload["prompt_version"] = meta_source["prompt_version"]
-    elif process_name in ("LLM Enrichment", "City Air Tracker LLM Enrichment"):
+    elif process_name in ("City Air Tracker LLM Enrichment"):
         from pipeline.llm_enrich.enrich import PROMPT_VERSION
         payload["llm_model"] = getattr(failed_exc, "llm_model", None) or os.getenv("OPENROUTER_MODEL")
         payload["prompt_version"] = PROMPT_VERSION
@@ -193,26 +167,3 @@ def log_flow_failure(flow, flow_run, state: State):
     in the pipeline_runs table.
     """
     _log_run_result(flow_run, state, is_success=False, static_name=getattr(flow, "name", None), run_type="FLOW")
-
-
-# ==========================================
-# TASK TRACKING FUNCTIONS
-# ==========================================
-
-
-def log_task_success(task, task_run, state: State):
-    """
-    Prefect completion hook that logs a successful task run to Supabase.
-    Extracts the processed record count from the state result and upserts 
-    metadata (duration, status, timestamp) into the pipeline_runs table.
-    """
-    _log_run_result(task_run, state, is_success=True, static_name=getattr(task, "name", None), run_type="TASK")
-
-
-def log_task_failure(task, task_run, state: State):
-    """
-    Prefect failure hook that logs a failed task run to Supabase.
-    Records a FAILED status, run duration, and sets records_added to 0 
-    in the pipeline_runs table.
-    """
-    _log_run_result(task_run, state, is_success=False, static_name=getattr(task, "name", None), run_type="TASK")

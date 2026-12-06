@@ -219,13 +219,13 @@ def main_etl_flow(
     on_completion=[log_flow_success], 
     on_failure=[log_flow_failure]
 )
-def llm_enrichment_flow():
+def llm_enrichment_flow(max_batches: int | None = None):
     """Phase 2: Scans for un-enriched rows, batches them, and calls LLM."""
     logger = get_run_logger()
     logger.info("Starting Phase 2 LLM Enrichment Worker Flow")
     
     try:
-        result = llm_enrichment_task()
+        result = llm_enrichment_task(max_batches)
 
         logger.info("Phase 2 LLM Enrichment completed successfully!")
         return result

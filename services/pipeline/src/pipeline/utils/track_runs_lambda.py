@@ -1,11 +1,10 @@
-import functools
 import logging
 import os
 import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional, Union
+from typing import Any, Optional
 
 from dotenv import load_dotenv
 from supabase import Client, create_client
@@ -13,7 +12,6 @@ from supabase import Client, create_client
 LOG = logging.getLogger(__name__)
 
 RUN_TYPE_PIPELINE = "PIPELINE" # instead of FLOW
-RUN_TYPE_STEP = "STEP" # instead of TASK
 
 _supabase_client: Optional[Client] = None
 
@@ -39,28 +37,14 @@ def get_supabase_client() -> Optional[Client]:
 
 def _extract_record_count(result_val: Any) -> int:
     """
-    Safely extracts a record count based on the return signatures
-    of pipeline functions (tuples with counts, integers, lists, dicts, etc.).
+    Safely extracts a record count based on the return signature of the pipeline run.
     """
     if result_val is None:
         return 0
     
-    # If the task returns an integer directly (load tasks)
     if isinstance(result_val, int) and not isinstance(result_val, bool):
         return result_val
 
-    # If the task returns a tuple, the first element being the count (transform_city, transform_air, calculate_rolling_averages)
-    if isinstance(result_val, tuple) and len(result_val) > 0:
-        if isinstance(result_val[0], bool):
-            return 0
-        if isinstance(result_val[0], int):
-            return result_val[0]
-
-    # If the task returns a list
-    if isinstance(result_val, list):
-        return len(result_val)
-
-    # If the task/flow returns an enrichment result dict
     if (
         isinstance(result_val, dict)
         and "llm_model" in result_val
@@ -68,19 +52,6 @@ def _extract_record_count(result_val: Any) -> int:
         and not isinstance(result_val.get("success"), bool)
     ):
         return result_val["success"]
-
-    # If the task returns a single dictionary
-    if isinstance(result_val, dict):
-        return 1 if result_val else 0
-
-    # Pandas DataFrames or objects with a .shape attribute
-    if hasattr(result_val, "shape"):
-        shape = result_val.shape
-        return shape[0] if shape else 0
-
-    # Generic fallback for other sized collections
-    if hasattr(result_val, "__len__") and not isinstance(result_val, (str, bytes)):
-        return len(result_val)
 
     return 0
 
@@ -145,7 +116,7 @@ def _log_run_result(
             payload["llm_model"] = meta_source["llm_model"]
         if "prompt_version" in meta_source:
             payload["prompt_version"] = meta_source["prompt_version"]
-    elif process_name in ("LLM Enrichment", "City Air Tracker LLM Enrichment"):
+    elif process_name in ("City Air Tracker LLM Enrichment"):
         try:
             from pipeline.llm_enrich.enrich import PROMPT_VERSION
             payload["prompt_version"] = PROMPT_VERSION
@@ -157,59 +128,6 @@ def _log_run_result(
         client.table("pipeline_runs").upsert(payload, on_conflict="id").execute()
     except Exception as e:
         LOG.error("Failed to log run result to Supabase: %s", e)
-
-
-def track(
-    func: Optional[Union[Callable, str]] = None,
-    *,
-    name: Optional[str] = None,
-    run_type: str = RUN_TYPE_STEP,
-) -> Callable:
-    """
-    Decorator to log execution metadata for any plain Python function to Supabase.
-    Supports @track, @track("Step Name"), or @track(name="Step Name", run_type=...).
-    """
-    if isinstance(func, str):
-        name = func
-        func = None
-
-    def decorator(target_func: Callable) -> Callable:
-        process_name = name or target_func.__name__
-
-        @functools.wraps(target_func)
-        def wrapper(*args, **kwargs):
-            run_id = str(uuid.uuid4())
-            start_time = datetime.now(timezone.utc)
-            start_perf = time.perf_counter()
-
-            try:
-                result = target_func(*args, **kwargs)
-            except Exception as exc:
-                _log_run_result(
-                    run_id=run_id,
-                    process_name=process_name,
-                    run_type=run_type,
-                    is_success=False,
-                    start_time=start_time,
-                    run_time_seconds=time.perf_counter() - start_perf,
-                    error=exc,
-                )
-                raise
-
-            _log_run_result(
-                run_id=run_id,
-                process_name=process_name,
-                run_type=run_type,
-                is_success=True,
-                start_time=start_time,
-                run_time_seconds=time.perf_counter() - start_perf,
-                result_val=result,
-            )
-            return result
-
-        return wrapper
-
-    return decorator(func) if func is not None else decorator
 
 
 class RunTracker:
