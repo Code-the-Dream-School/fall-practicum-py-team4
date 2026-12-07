@@ -32,7 +32,8 @@ To enforce least-privilege access across both the batch ETL pipeline and the Str
 
     * Pushing container images to `arn:aws:ecr:us-east-2:037590970192:repository/fall-practicum-py-team4` (`ecr:GetAuthorizationToken`, layer upload, and `ecr:PutImage`).
 
-    * Creating, updating, inspecting, and test-invoking `arn:aws:lambda:us-east-2:037590970192:function:etl-pipeline` (`lambda:CreateFunction`, `lambda:UpdateFunctionCode`, `lambda:UpdateFunctionConfiguration`, `lambda:GetFunction`, `lambda:InvokeFunction`).
+    * Creating, updating, inspecting, and test-invoking `arn:aws:lambda:us-east-2:037590970192:function:etl-pipeline`
+    and `arn:aws:lambda:us-east-2:037590970192:function:enrichment-pipeline` (`lambda:CreateFunction`, `lambda:UpdateFunctionCode`, `lambda:UpdateFunctionConfiguration`, `lambda:GetFunction`, `lambda:InvokeFunction`).
 
     * Passing only the ETL runtime execution role (`iam:PassRole` on `arn:aws:iam::037590970192:role/EtlLambdaRole`).
 
@@ -173,12 +174,26 @@ Map the account ECR registry under `credHelpers` in `~/.docker/config.json` so `
    ```
 
 5. **Verify the Function Update Completed:**
-   Lambda swaps container images asynchronously. Poll `get-function` until `State` reads `"Active"` and `LastUpdateStatus` reads `"Successful"` (confirming `300`s timeout and `512` MB memory) before triggering a test run:
+   Lambda swaps container images asynchronously. Poll `get-function` until `State` reads `"Active"` and `LastUpdateStatus` reads `"Successful"` (confirming `900`s timeout and `512` MB memory) before triggering a test run:
 
    ```bash
    aws lambda get-function \
      --function-name etl-pipeline \
      --query "Configuration.{State:State,LastUpdateStatus:LastUpdateStatus,Timeout:Timeout,MemorySize:MemorySize}" \
+     --profile etl-deploy \
+     --region us-east-2
+   ```
+
+> **Important — Shared Image Requirement (`enrichment-pipeline`):**
+> Both `etl-pipeline` and `enrichment-pipeline` share the `fall-practicum-py-team4` ECR image. Because AWS Lambda pins each function to a specific `@sha256:` digest rather than following `:latest` automatically—and the 3-image ECR lifecycle policy expires older untagged digests—**every time a new ETL image is pushed to ECR, you must update `enrichment-pipeline` as well** to prevent `StateReasonCode: ImageDeleted` errors.
+
+6. **Deploy the Same Image Digest to `enrichment-pipeline`:**
+   Update `enrichment-pipeline` immediately after pushing `:latest` (and include this step in any GitHub Actions deployment workflow alongside `etl-pipeline`):
+
+   ```bash
+   aws lambda update-function-code \
+     --function-name enrichment-pipeline \
+     --image-uri 037590970192.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4:latest \
      --profile etl-deploy \
      --region us-east-2
    ```
