@@ -2,11 +2,11 @@
 
 ## Architecture Guardrails: What Protects What & Who Can Access What
 
-To enforce least-privilege access across both the batch ETL pipeline and the Streamlit dashboard, permissions and safeguards are separated across human operators, scoped deployment roles, runtime compute (AWS Lambda and AWS ECS Fargate), container registries, and billing controls (AWS Account `037590970192`, Region `us-east-2`):
+To enforce least-privilege access across both the batch ETL pipeline and the Streamlit dashboard, permissions and safeguards are separated across human operators, scoped deployment roles (for both local CLI and GitHub Actions CI/CD), runtime compute (AWS Lambda and AWS ECS Fargate), container registries, and billing controls (AWS Account `037590970192`, Region `us-east-2`):
 
-### 1. Developers (`POWERUSER` Group & `EtlDeployRole`)
+### 1. Developers, GitHub Actions CI/CD & `EtlDeployRole`
 
-* **Who:** Team IAM users in the `POWERUSER` user group using their standard AWS credentials for console access, dashboard operations, and ETL scheduling/observability, and assuming `EtlDeployRole` (`arn:aws:iam::037590970192:role/EtlDeployRole`) via short-lived STS credentials for batch ETL image pushes and function deployments.
+* **Who:** Team IAM users in the `POWERUSER` user group using their standard AWS credentials for console access, dashboard operations, and ETL scheduling/observability, and assuming `EtlDeployRole` (`arn:aws:iam::037590970192:role/EtlDeployRole`) via short-lived STS credentials for batch ETL image pushes and function deployments—either locally via `--profile etl-deploy` (`sts:AssumeRole`) or automatically from GitHub Actions via OpenID Connect (`sts:AssumeRoleWithWebIdentity`).
 
 * **Can Access:**
 
@@ -28,7 +28,7 @@ To enforce least-privilege access across both the batch ETL pipeline and the Str
 
     * **Inspect Lambda Logs, Metrics & Alarms:** Read/filter CloudWatch log streams in `arn:aws:logs:us-east-2:037590970192:log-group:/aws/lambda/etl-pipeline:*` (`logs:DescribeLogGroups`, `logs:DescribeLogStreams`, `logs:GetLogEvents`, `logs:FilterLogEvents`) and inspect CloudWatch metrics and alarms (`cloudwatch:GetMetricData`, `cloudwatch:GetMetricStatistics`, `cloudwatch:ListMetrics`, `cloudwatch:DescribeAlarms`).
 
-  * **Scoped ETL Deployment Access (`EtlDeployRole` via `sts:AssumeRole`):** Short-lived session tokens (`--profile etl-deploy`) required for all ETL code and infrastructure deployments, scoped strictly to:
+  * **Scoped ETL Deployment Access (`EtlDeployRole` via Local STS & GitHub Actions OIDC):** Short-lived session credentials required for all ETL code and infrastructure deployments—assumed locally by `POWERUSER` members (`sts:AssumeRole` via `--profile etl-deploy`) or federated from GitHub Actions (`sts:AssumeRoleWithWebIdentity` via `arn:aws:iam::037590970192:oidc-provider/token.actions.githubusercontent.com` with `StringEquals` conditions requiring `token.actions.githubusercontent.com:aud = sts.amazonaws.com` and `token.actions.githubusercontent.com:sub = repo:Code-the-Dream-School/fall-practicum-py-team4:ref:refs/heads/main`)—scoped strictly to:
 
     * Pushing container images to `arn:aws:ecr:us-east-2:037590970192:repository/fall-practicum-py-team4` (`ecr:GetAuthorizationToken`, layer upload, and `ecr:PutImage`).
 
@@ -36,7 +36,7 @@ To enforce least-privilege access across both the batch ETL pipeline and the Str
 
     * Passing only the ETL runtime execution role (`iam:PassRole` on `arn:aws:iam::037590970192:role/EtlLambdaRole`).
 
-* **Restrictions:** Long-lived IAM user credentials cannot push ETL container images, update `etl-pipeline` code or runtime configuration (`memory`, `timeout`, `CMD`), or bind `EtlLambdaRole` without assuming `EtlDeployRole`. Developers cannot modify IAM roles or policies, read SSM Parameter Store secrets directly, or push/modify unrelated AWS resources. Secrets are never hardcoded in repositories or container images.
+* **Restrictions:** Long-lived IAM user credentials cannot push ETL container images, update `etl-pipeline` code or runtime configuration (`memory`, `timeout`, `CMD`), or bind `EtlLambdaRole` without assuming `EtlDeployRole`. GitHub Actions OIDC federation is restricted exclusively to pushes/workflows on `refs/heads/main` of `Code-the-Dream-School/fall-practicum-py-team4`—pull requests, forks, feature branches, and dashboard/unrelated AWS resources cannot assume `EtlDeployRole`. Developers cannot modify IAM roles or policies, read SSM Parameter Store secrets directly, or push/modify unrelated AWS resources. Secrets and static AWS access keys are never hardcoded in repositories, GitHub Secrets, or container images.
 
 ### 2. Runtime Execution — Batch ETL (`etl-pipeline` AWS Lambda & `EtlLambdaRole`)
 
@@ -80,6 +80,8 @@ To enforce least-privilege access across both the batch ETL pipeline and the Str
 
 ### 5. Automation, Monitoring & Cost Protection
 
+* **GitHub Actions CI/CD Federation (OIDC):** Uses the AWS IAM OpenID Connect provider (`arn:aws:iam::037590970192:oidc-provider/token.actions.githubusercontent.com`) so workflows on `main` assume `EtlDeployRole` (`sts:AssumeRoleWithWebIdentity`) for temporary per-run credentials without long-lived IAM access keys.
+
 * **Amazon EventBridge:** Scheduled trigger rules managed by developers via `EtlScheduleAndObservabilityAccess` on `POWERUSER`, paired with an explicit resource-based permission (`lambda:InvokeFunction` from `events.amazonaws.com`) scoped solely to invoke `etl-pipeline` on its batch schedule (kept modest to stay within AWS Free Tier limits).
 
 * **Amazon CloudWatch Alarms & Logging:**
@@ -96,7 +98,7 @@ To enforce least-privilege access across both the batch ETL pipeline and the Str
 
 * **AWS Budgets:** Configured with a **\$10.00 monthly cost threshold alarm** to alert the team early against unexpected Lambda, Fargate, ECR, or CloudWatch spend.
 
-## Local Developer CLI & Docker Build Setup
+## Developer CLI, GitHub Actions CI/CD & Docker Build Setup
 
 *(All CLI commands below use standard **Bash** syntax, compatible with macOS, Linux, WSL, and Windows Git Bash.)*
 
@@ -104,7 +106,7 @@ To enforce least-privilege access across both the batch ETL pipeline and the Str
 
 Dashboard commands, EventBridge schedule management, and Lambda log/test operations use `[default]` directly via the `POWERUSER` group's inline policies, while ETL image pushes and Lambda code/configuration deployments assume `EtlDeployRole` via `[profile etl-deploy]`:
 
-```
+```ini
 [default]
 region = us-east-2
 output = json
@@ -114,21 +116,19 @@ role_arn = arn:aws:iam::037590970192:role/EtlDeployRole
 source_profile = default
 region = us-east-2
 output = json
-
 ```
 
 ### 2. Configure `amazon-ecr-credential-helper` (`ecr-login`)
 
 Map the account ECR registry under `credHelpers` in `~/.docker/config.json` so `docker push` fetches short-lived ECR tokens automatically via active AWS CLI credentials (do **not** run `docker login`, as `ecr-login` intentionally leaves credential storage unimplemented):
 
-```
+```json
 {
   "credsStore": "desktop",
   "credHelpers": {
     "037590970192.dkr.ecr.us-east-2.amazonaws.com": "ecr-login"
   }
 }
-
 ```
 
 ### 3. Build, Test & Push Batch ETL Lambda Images (`fall-practicum-py-team4`)
@@ -136,55 +136,51 @@ Map the account ECR registry under `credHelpers` in `~/.docker/config.json` so `
 1. **Build a Lambda-Compatible Image Locally:**
    Builds a single-architecture `linux/amd64` image without multi-manifest OCI provenance/SBOM attestations (which Lambda rejects with `InvalidParameterValueException`) and loads it into your local Docker daemon (`--load`) instead of pushing immediately:
 
-   ```
+   ```bash
    docker buildx build \
      --platform linux/amd64 \
      --provenance=false \
      --sbom=false \
      -t 037590970192.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4:latest \
      --load .
-   
    ```
 
 2. **Test the Lambda Container Locally:**
    Overrides the container entrypoint with `python` to verify that the handler module and function resolve cleanly inside the built image:
 
-   ```
+   ```bash
    docker run --rm --entrypoint python \
      037590970192.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4:latest \
      -c "from pipeline.orchestration.lambda_handler import FUNCTION_NAME; print(lambda_handler)"
-   
    ```
 
 3. **Push the Tested Image to ECR:**
    Sets the active shell session to the short-lived `etl-deploy` STS profile (used automatically by `ecr-login`) and pushes the verified local image to ECR:
 
-   ```
+   ```bash
    docker push 037590970192.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4:latest
    ```
 
 4. **Deploy the New Image Digest to `etl-pipeline`:**
    Because AWS Lambda stays locked to its previous `@sha256:` digest even after `:latest` is overwritten in ECR, run `update-function-code` to swap the function onto the newly pushed build:
 
-   ```
+   ```bash
    aws lambda update-function-code \
      --function-name etl-pipeline \
      --image-uri 037590970192.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4:latest \
      --profile etl-deploy \
      --region us-east-2
-   
    ```
 
 5. **Verify the Function Update Completed:**
    Lambda swaps container images asynchronously. Poll `get-function` until `State` reads `"Active"` and `LastUpdateStatus` reads `"Successful"` (confirming `300`s timeout and `512` MB memory) before triggering a test run:
 
-   ```
+   ```bash
    aws lambda get-function \
      --function-name etl-pipeline \
      --query "Configuration.{State:State,LastUpdateStatus:LastUpdateStatus,Timeout:Timeout,MemorySize:MemorySize}" \
      --profile etl-deploy \
      --region us-east-2
-   
    ```
 
 ### 4. Build, Test & Push Streamlit Dashboard Images (`fall-practicum-py-team4-dashboard`)
@@ -193,18 +189,16 @@ Map the account ECR registry under `credHelpers` in `~/.docker/config.json` so `
 
 1. **Build & Sanity-Check Locally** (from `services/pipeline/dashboard`):
 
-   ```
+   ```bash
    docker build -f Docker.dashboard -t city-air-dashboard .
    docker run --rm -p 8501:8501 --env-file ../../../.env city-air-dashboard
-   
    ```
 
 2. **Tag & Push as `:latest` to ECR:**
 
-   ```
+   ```bash
    docker tag city-air-dashboard:latest 037590970192.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4-dashboard:latest
    docker push 037590970192.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4-dashboard:latest
-   
    ```
 
    * **How updates take effect:** Because `py4-dashboard-task-service-k8ei2rie` stays scaled to `0` between sessions, scaling it back to `1` (`--desired-count 1`) automatically launches a fresh Fargate task using the newly pushed `:latest` image—no new task definition revision is required. *(If you ever push `:latest` while a task is already running at `desired-count 1`, append `--force-new-deployment` to `aws ecs update-service` to cycle the container.)*
@@ -213,7 +207,7 @@ Map the account ECR registry under `credHelpers` in `~/.docker/config.json` so `
 
 ### 5. Start, Inspect, View Logs & Stop the ECS Fargate Dashboard (`py4-dashboard-cluster`)
 
-```
+```bash
 # 1. Start the dashboard service (1 Fargate task, automatically pulling :latest)
 aws ecs update-service --cluster py4-dashboard-cluster --service py4-dashboard-task-service-k8ei2rie --desired-count 1 --region us-east-2
 
@@ -233,7 +227,7 @@ aws ecs update-service --cluster py4-dashboard-cluster --service py4-dashboard-t
 
 Both ECR repositories (`fall-practicum-py-team4-dashboard` and `fall-practicum-py-team4`) enforce the following lifecycle rule to purge untagged/older images beyond the 3 most recent pushes:
 
-```
+```bash
 cat << 'EOF' > lifecycle.json
 {
   "rules": [
@@ -257,3 +251,39 @@ aws ecr put-lifecycle-policy --repository-name fall-practicum-py-team4-dashboard
 aws ecr put-lifecycle-policy --repository-name fall-practicum-py-team4 --lifecycle-policy-text file://lifecycle.json --region us-east-2
 rm -f lifecycle.json
 ```
+
+### 7. GitHub Actions CI/CD Authentication Reference (`EtlDeployRole` OIDC)
+
+* **Configured IAM Identity Provider:** `arn:aws:iam::037590970192:oidc-provider/token.actions.githubusercontent.com` (Audience: `sts.amazonaws.com`).
+* **`EtlDeployRole` Trust Policy (`Version: 2012-10-17`):** Retains account-level `sts:AssumeRole` for local team deployments alongside `sts:AssumeRoleWithWebIdentity` scoped strictly to `main`:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::037590970192:root"
+      },
+      "Action": "sts:AssumeRole",
+      "Condition": {}
+    },
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Federated": "arn:aws:iam::037590970192:oidc-provider/token.actions.githubusercontent.com"
+      },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+          "token.actions.githubusercontent.com:sub": "repo:Code-the-Dream-School/fall-practicum-py-team4:ref:refs/heads/main"
+        }
+      }
+    }
+  ]
+}
+```
+
+* **Workflow Requirements:** GitHub Actions workflows assuming `arn:aws:iam::037590970192:role/EtlDeployRole` in `us-east-2` must set `permissions: { id-token: write, contents: read }`, trigger on `main`, and avoid named GitHub `environment:` blocks (which change the OIDC `sub` claim from `ref:refs/heads/main` to `environment:<name>`).
