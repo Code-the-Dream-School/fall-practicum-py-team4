@@ -1,7 +1,6 @@
 import json
 import logging
-from unittest.mock import MagicMock
-
+from unittest.mock import MagicMock, call
 import pytest
 
 import src.pipeline.llm_enrich.enrich as enrich
@@ -217,6 +216,14 @@ def test_update_batch_database_error(supabase):
 
 # Fetch records
 
+def test_fetch_records_custom_limit(supabase):
+    rows = sample_rows(48)
+    query = mock_pages(supabase, [rows])
+
+    assert enrich.fetch_records(supabase, None, 48) == rows
+
+    query.limit.assert_called_once_with(48)
+
 def test_fetch_records(supabase):
     rows = sample_rows(1, 101)
     query = mock_pages(supabase, [rows])
@@ -269,19 +276,41 @@ def test_run_enrichment_no_records(configured_env, supabase):
     supabase.rpc.assert_not_called()
 
 
-def test_run_enrichment_pagination(monkeypatch, configured_env, supabase):
-    query = mock_pages(supabase, [sample_rows(1000), sample_rows(5, 1001), []])
-    monkeypatch.setattr(enrich, 'enrich_batch', fake_enrichment)
+def test_run_enrichment_pagination(
+    monkeypatch, configured_env, supabase
+):
+    query = mock_pages(supabase, [
+        sample_rows(1000),
+        sample_rows(5, 1001),
+        []
+    ])
+
+    monkeypatch.setattr(
+        enrich, 'enrich_batch', fake_enrichment
+    )
+
     batches = []
-    monkeypatch.setattr(enrich, 'update_batch', lambda client, responses: batches.append(responses))
+
+    monkeypatch.setattr(
+        enrich,
+        'update_batch',
+        lambda client, responses: batches.append(responses)
+    )
+
     result = enrich.run_enrichment(supabase)
+
     assert result['success'] == 1005
     assert sum(map(len, batches)) == 1005
     assert all(len(batch) <= 24 for batch in batches)
-    assert len(batches) == 43  # 42 batches for page one, 1 for page two
+    assert len(batches) == 43
+
     query.gt.assert_any_call('id', 1000)
 
-
+    assert query.limit.call_args_list == [
+        call(1000),
+        call(1000),
+        call(1000)
+    ]
 def test_run_enrichment_partial_progress(monkeypatch, configured_env, supabase, caplog):
     mock_pages(supabase, [sample_rows(48)])
 
@@ -394,15 +423,25 @@ def test_run_enrichment_no_save_if_llm_fails(monkeypatch, configured_env, supaba
 
 # Batch limits and model tracking
 
-def test_run_enrichment_max_batches(monkeypatch, configured_env, supabase):
-    query = mock_pages(supabase, [sample_rows(100)])
-    monkeypatch.setattr(enrich, 'enrich_batch', fake_enrichment)
+def test_run_enrichment_max_batches(
+    monkeypatch, configured_env, supabase
+):
+    query = mock_pages(supabase, [sample_rows(48)])
+
+    monkeypatch.setattr(
+        enrich, 'enrich_batch', fake_enrichment
+    )
+
     assert enrich.run_enrichment(supabase, max_batches=2) == {
-        'success': 48, 'llm_model': 'test-gemma', 'prompt_version': 'v2'
+        'success': 48,
+        'llm_model': 'test-gemma',
+        'prompt_version': 'v2'
     }
+
     assert supabase.rpc.call_count == 2
     assert query.execute.call_count == 1
 
+    query.limit.assert_called_once_with(48)
 
 @pytest.mark.parametrize('max_batches', [0, -1, 1.5, '2', True, False])
 def test_run_enrichment_invalid_max_batches(configured_env, supabase, max_batches):
@@ -427,10 +466,56 @@ def test_run_enrichment_multiple_models(monkeypatch, configured_env, supabase):
     }
 
 
-def test_run_enrichment_max_batches_across_pages(monkeypatch, configured_env, supabase):
-    query = mock_pages(supabase, [sample_rows(24), sample_rows(48, 25)])
-    monkeypatch.setattr(enrich, 'enrich_batch', fake_enrichment)
-    assert enrich.run_enrichment(supabase, max_batches=2)['success'] == 48
+def test_run_enrichment_max_batches_across_pages(
+    monkeypatch, configured_env, supabase
+):
+    query = mock_pages(supabase, [
+        sample_rows(1000),
+        sample_rows(192, 1001)
+    ])
+
+    monkeypatch.setattr(
+        enrich, 'enrich_batch', fake_enrichment
+    )
+
+    result = enrich.run_enrichment(
+        supabase, max_batches=50
+    )
+
+    assert result['success'] == 1192
+    assert supabase.rpc.call_count == 50
+    assert query.execute.call_count == 2
+
+    assert query.limit.call_args_list == [
+        call(1000),
+        call(192)
+    ]
+
+    query.gt.assert_called_once_with('id', 1000)
+
+def test_run_enrichment_max_batches_partial_page(
+    monkeypatch, configured_env, supabase
+):
+    query = mock_pages(supabase, [
+        sample_rows(25),
+        []
+    ])
+
+    monkeypatch.setattr(
+        enrich, 'enrich_batch', fake_enrichment
+    )
+
+    result = enrich.run_enrichment(
+        supabase, max_batches=5
+    )
+
+    assert result['success'] == 25
     assert supabase.rpc.call_count == 2
     assert query.execute.call_count == 2
-    query.gt.assert_called_once_with('id', 24)
+
+    assert query.limit.call_args_list == [
+        call(120),
+        call(72)
+    ]
+
+    query.gt.assert_called_once_with('id', 25)

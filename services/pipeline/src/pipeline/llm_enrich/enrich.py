@@ -158,6 +158,7 @@ def enrich_batch(batch):
             f'LLM batch validation failed: {exc}'
         ) from exc
 
+
 def update_batch(supabase, responses):
     if not responses:
         raise ValueError('Empty batch')
@@ -189,7 +190,7 @@ def update_batch(supabase, responses):
         ) from exc
 
 
-def fetch_records(supabase, last_id):
+def fetch_records(supabase, last_id, query_limit=QUERY_SIZE):
     try:
         query = (
             supabase.table('gold_air_data')
@@ -199,7 +200,7 @@ def fetch_records(supabase, last_id):
             )
             .or_('llm_response.is.null,llm_response.eq.')
             .order('id')
-            .limit(QUERY_SIZE)
+            .limit(query_limit)
         )
 
         if last_id is not None:
@@ -244,7 +245,19 @@ def run_enrichment(supabase, max_batches=None):
             )
 
         while max_batches is None or batches_processed < max_batches:
-            rows = fetch_records(supabase, last_id)
+
+            # Limit the query to the remaining batch allowance.
+            query_limit = QUERY_SIZE
+
+            if max_batches is not None:
+                remaining_batches = max_batches - batches_processed
+
+                query_limit = min(
+                    QUERY_SIZE,
+                    remaining_batches * BATCH_SIZE
+                )
+
+            rows = fetch_records(supabase, last_id, query_limit)
 
             if not rows:
                 break
