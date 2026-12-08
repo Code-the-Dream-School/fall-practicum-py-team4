@@ -2,11 +2,11 @@
 
 ## Architecture Guardrails: What Protects What & Who Can Access What
 
-To enforce least-privilege access across both the batch ETL pipeline and the Streamlit dashboard, permissions and safeguards are separated across human operators, scoped deployment roles (for both local CLI and GitHub Actions CI/CD), runtime compute (AWS Lambda and AWS ECS Fargate), container registries, and billing controls (AWS Account `037590970192`, Region `us-east-2`):
+To enforce least-privilege access across the batch ETL pipeline, LLM enrichment pipeline, and Streamlit dashboard, permissions and safeguards are separated across human operators, scoped deployment roles (for both local CLI and GitHub Actions CI/CD), runtime compute (AWS Lambda, AWS Step Functions, and AWS ECS Fargate), container registries, and billing controls (AWS Account `037590970192`, Region `us-east-2`):
 
 ### 1. Developers, GitHub Actions CI/CD & `EtlDeployRole`
 
-* **Who:** Team IAM users in the `POWERUSER` user group using their standard AWS credentials for console access, dashboard operations, and ETL scheduling/observability, and assuming `EtlDeployRole` (`arn:aws:iam::037590970192:role/EtlDeployRole`) via short-lived STS credentials for batch ETL image pushes and function deployments—either locally via `--profile etl-deploy` (`sts:AssumeRole`) or automatically from GitHub Actions via OpenID Connect (`sts:AssumeRoleWithWebIdentity`).
+* **Who:** Team IAM users in the `POWERUSER` user group using their standard AWS credentials for console access, dashboard operations, Step Functions orchestration, and ETL scheduling/observability, and assuming `EtlDeployRole` (`arn:aws:iam::037590970192:role/EtlDeployRole`) via short-lived STS credentials for batch ETL image pushes and function deployments—either locally via `--profile etl-deploy` (`sts:AssumeRole`) or automatically from GitHub Actions via OpenID Connect (`sts:AssumeRoleWithWebIdentity`).
 
 * **Can Access:**
 
@@ -28,30 +28,37 @@ To enforce least-privilege access across both the batch ETL pipeline and the Str
 
     * **Inspect Lambda Logs, Metrics & Alarms:** Read/filter CloudWatch log streams in `arn:aws:logs:us-east-2:037590970192:log-group:/aws/lambda/etl-pipeline:*` (`logs:DescribeLogGroups`, `logs:DescribeLogStreams`, `logs:GetLogEvents`, `logs:FilterLogEvents`) and inspect CloudWatch metrics and alarms (`cloudwatch:GetMetricData`, `cloudwatch:GetMetricStatistics`, `cloudwatch:ListMetrics`, `cloudwatch:DescribeAlarms`).
 
-  * **Scoped ETL Deployment Access (`EtlDeployRole` via Local STS & GitHub Actions OIDC):** Short-lived session credentials required for all ETL code and infrastructure deployments—assumed locally by `POWERUSER` members (`sts:AssumeRole` via `--profile etl-deploy`) or federated from GitHub Actions (`sts:AssumeRoleWithWebIdentity` via `arn:aws:iam::037590970192:oidc-provider/token.actions.githubusercontent.com` with `StringEquals` conditions requiring `token.actions.githubusercontent.com:aud = sts.amazonaws.com` and `token.actions.githubusercontent.com:sub = repo:Code-the-Dream-School/fall-practicum-py-team4:ref:refs/heads/main`)—scoped strictly to:
+  * **Step Functions Orchestration & Enrichment Observability (`StepFunctionsTeamAccess` customer managed policy on `POWERUSER`):** Attached as a customer managed policy (to stay within the IAM group's 5,120-character inline policy limit), granting teammates direct permissions using their default AWS credentials to:
+
+    * **Build, Run & Inspect Workflows:** List and validate state machines in Workflow Studio (`states:ListStateMachines`, `states:ListActivities`, `states:ValidateStateMachineDefinition`, `iam:ListRoles`) and create, update, delete, start, stop, and inspect executions on `arn:aws:states:us-east-2:037590970192:stateMachine:city-air-tracker-*`.
+
+    * **Pass Scoped Orchestration Roles:** Pass `StepFunctionsPipelineRole` (to `states.amazonaws.com`) and `EventBridgeStartStepFunctionsRole` (to `events.amazonaws.com`) via `iam:PassRole`.
+
+    * **Test & Monitor `enrichment-pipeline`:** Manually invoke `arn:aws:lambda:us-east-2:037590970192:function:enrichment-pipeline` (`lambda:InvokeFunction`) and read/filter CloudWatch log streams in `arn:aws:logs:us-east-2:037590970192:log-group:/aws/lambda/enrichment-pipeline:*`.
+
+  * **Scoped ETL Deployment Access (`EtlDeployRole` via Local STS & GitHub Actions OIDC):** Short-lived session credentials required for all ETL and enrichment code/infrastructure deployments—assumed locally by `POWERUSER` members (`sts:AssumeRole` via `--profile etl-deploy`) or federated from GitHub Actions (`sts:AssumeRoleWithWebIdentity` via `arn:aws:iam::037590970192:oidc-provider/token.actions.githubusercontent.com` with `StringEquals` conditions requiring `token.actions.githubusercontent.com:aud = sts.amazonaws.com` and `token.actions.githubusercontent.com:sub = repo:Code-the-Dream-School/fall-practicum-py-team4:ref:refs/heads/main`)—scoped strictly to:
 
     * Pushing container images to `arn:aws:ecr:us-east-2:037590970192:repository/fall-practicum-py-team4` (`ecr:GetAuthorizationToken`, layer upload, and `ecr:PutImage`).
 
-    * Creating, updating, inspecting, and test-invoking `arn:aws:lambda:us-east-2:037590970192:function:etl-pipeline`
-    and `arn:aws:lambda:us-east-2:037590970192:function:enrichment-pipeline` (`lambda:CreateFunction`, `lambda:UpdateFunctionCode`, `lambda:UpdateFunctionConfiguration`, `lambda:GetFunction`, `lambda:InvokeFunction`).
+    * Creating, updating, inspecting, and test-invoking `arn:aws:lambda:us-east-2:037590970192:function:etl-pipeline` and `arn:aws:lambda:us-east-2:037590970192:function:enrichment-pipeline` (`lambda:CreateFunction`, `lambda:UpdateFunctionCode`, `lambda:UpdateFunctionConfiguration`, `lambda:GetFunction`, `lambda:InvokeFunction`).
 
     * Passing only the ETL runtime execution role (`iam:PassRole` on `arn:aws:iam::037590970192:role/EtlLambdaRole`).
 
-* **Restrictions:** Long-lived IAM user credentials cannot push ETL container images, update `etl-pipeline` code or runtime configuration (`memory`, `timeout`, `CMD`), or bind `EtlLambdaRole` without assuming `EtlDeployRole`. GitHub Actions OIDC federation is restricted exclusively to pushes/workflows on `refs/heads/main` of `Code-the-Dream-School/fall-practicum-py-team4`—pull requests, forks, feature branches, and dashboard/unrelated AWS resources cannot assume `EtlDeployRole`. Developers cannot modify IAM roles or policies, read SSM Parameter Store secrets directly, or push/modify unrelated AWS resources. Secrets and static AWS access keys are never hardcoded in repositories, GitHub Secrets, or container images.
+* **Restrictions:** Long-lived IAM user credentials cannot push ETL container images, update `etl-pipeline`/`enrichment-pipeline` code or runtime configuration (`memory`, `timeout`, `CMD`), or bind `EtlLambdaRole` without assuming `EtlDeployRole`. GitHub Actions OIDC federation is restricted exclusively to pushes/workflows on `refs/heads/main` of `Code-the-Dream-School/fall-practicum-py-team4`—pull requests, forks, feature branches, and dashboard/unrelated AWS resources cannot assume `EtlDeployRole`. Developers cannot modify IAM roles or policies, read SSM Parameter Store secrets directly, or push/modify unrelated AWS resources. Secrets and static AWS access keys are never hardcoded in repositories, GitHub Secrets, or container images.
 
-### 2. Runtime Execution — Batch ETL (`etl-pipeline` AWS Lambda & `EtlLambdaRole`)
+### 2. Runtime Execution — Batch ETL & Enrichment (`etl-pipeline`, `enrichment-pipeline` & `EtlLambdaRole`)
 
-* **Who / What:** The `etl-pipeline` container Lambda function (`512 MB` memory, `900s` timeout, `x86_64`) assuming `EtlLambdaRole` (`arn:aws:iam::037590970192:role/EtlLambdaRole`) at runtime.
+* **Who / What:** The `etl-pipeline` and `enrichment-pipeline` container Lambda functions (both `512 MB` memory, `900s` timeout, `x86_64`) assuming `EtlLambdaRole` (`arn:aws:iam::037590970192:role/EtlLambdaRole`) at runtime.
 
 * **Can Access:**
 
-  * **AWS Systems Manager (SSM) Parameter Store:** Read-only (`ssm:GetParameter` / `ssm:GetParameters`) access scoped strictly to the 5 pipeline secrets (encrypted via KMS `SecureString`), including Supabase credentials, OpenWeather API key, and OpenRouter API key.
+  * **AWS Systems Manager (SSM) Parameter Store:** Read-only (`ssm:GetParameter` / `ssm:GetParameters`) access scoped strictly to the 5 pipeline secrets (encrypted via KMS `SecureString`), including Supabase credentials, OpenWeather API key, and OpenRouter API key/model.
 
-  * **Amazon CloudWatch Logs:** Write-only (`logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents`) to `/aws/lambda/etl-pipeline` to emit structured pipeline run logs.
+  * **Amazon CloudWatch Logs:** Write-only (`logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents`) to `/aws/lambda/etl-pipeline` and `/aws/lambda/enrichment-pipeline` to emit structured pipeline run logs.
 
   * **External APIs & Database:** Outbound HTTPS access to Open-Meteo, OpenWeather, OpenRouter (`openrouter/free` model router), and Supabase PostgreSQL.
 
-* **What It Protects:** Prevents the running Lambda container from modifying AWS infrastructure, reading unrelated SSM parameters, or pushing/deleting ECR images.
+* **What It Protects:** Prevents the running Lambda containers from modifying AWS infrastructure, reading unrelated SSM parameters, or pushing/deleting ECR images.
 
 ### 3. Runtime Execution — Streamlit Dashboard (`py4-dashboard` ECS Fargate & `EcsDashboardExecutionRole`)
 
@@ -83,13 +90,15 @@ To enforce least-privilege access across both the batch ETL pipeline and the Str
 
 * **GitHub Actions CI/CD Federation (OIDC):** Uses the AWS IAM OpenID Connect provider (`arn:aws:iam::037590970192:oidc-provider/token.actions.githubusercontent.com`) so workflows on `main` assume `EtlDeployRole` (`sts:AssumeRoleWithWebIdentity`) for temporary per-run credentials without long-lived IAM access keys.
 
-* **Amazon EventBridge:** Scheduled trigger rules managed by developers via `EtlScheduleAndObservabilityAccess` on `POWERUSER`, paired with an explicit resource-based permission (`lambda:InvokeFunction` from `events.amazonaws.com`) scoped solely to invoke `etl-pipeline` on its batch schedule (kept modest to stay within AWS Free Tier limits).
+* **Amazon EventBridge:** Scheduled trigger rules managed by developers via `EtlScheduleAndObservabilityAccess` on `POWERUSER` (kept modest to stay within AWS Free Tier limits).
+
+* **AWS Step Functions (`StepFunctionsPipelineRole` & `EventBridgeStartStepFunctionsRole`):** Coordinates the daily 8:00 AM EST (`cron(0 13 * * ? *)` UTC) Standard workflow (`city-air-tracker-*`), invoking `etl-pipeline` first and transitioning to `enrichment-pipeline` on both success and failure (`Catch` on `States.ALL`). EventBridge assumes `EventBridgeStartStepFunctionsRole` (`states:StartExecution` scoped to `city-air-tracker-*`), and Step Functions assumes `StepFunctionsPipelineRole` (`lambda:InvokeFunction` scoped to `etl-pipeline` and `enrichment-pipeline`). Stays within the AWS Free Tier (4,000 free Standard state transitions/month vs. ~100/month used).
 
 * **Amazon CloudWatch Alarms & Logging:**
 
-  * Monitors the `etl-pipeline` Lambda `Errors` metric (`Sum >= 1` over 5 minutes) and triggers an SNS email notification if an execution fails, protecting against silent pipeline outages.
+  * Monitors the `etl-pipeline` and `enrichment-pipeline` Lambda `Errors` metric (`Sum >= 1` over 5 minutes) and triggers an SNS email notification if an execution fails, protecting against silent pipeline outages.
 
-  * Developers can inspect `/aws/lambda/etl-pipeline` log streams and CloudWatch metric graphs directly under their `POWERUSER` credentials to verify healthy vs. failed runs.
+  * Developers can inspect `/aws/lambda/etl-pipeline` and `/aws/lambda/enrichment-pipeline` log streams and CloudWatch metric graphs directly under their `POWERUSER` credentials to verify healthy vs. failed runs.
 
   * Container Insights monitoring on `py4-dashboard-cluster` is disabled to avoid extra CloudWatch custom metric and performance log ingestion charges while retaining standard service metrics and `/ecs/py4-dashboard-task` container logs.
 
@@ -97,7 +106,7 @@ To enforce least-privilege access across both the batch ETL pipeline and the Str
 
 * **ECR Storage Hygiene:** The 3-image lifecycle retention rule prevents unbounded ECR storage buildup from superseded `:latest` image digests.
 
-* **AWS Budgets:** Configured with a **\$10.00 monthly cost threshold alarm** to alert the team early against unexpected Lambda, Fargate, ECR, or CloudWatch spend.
+* **AWS Budgets:** Configured with a **\$10.00 monthly cost threshold alarm** to alert the team early against unexpected Lambda, Step Functions, Fargate, ECR, or CloudWatch spend.
 
 ## Developer CLI, GitHub Actions CI/CD & Docker Build Setup
 
@@ -105,7 +114,7 @@ To enforce least-privilege access across both the batch ETL pipeline and the Str
 
 ### 1. Configure `~/.aws/config` for Role Assumption
 
-Dashboard commands, EventBridge schedule management, and Lambda log/test operations use `[default]` directly via the `POWERUSER` group's inline policies, while ETL image pushes and Lambda code/configuration deployments assume `EtlDeployRole` via `[profile etl-deploy]`:
+Dashboard commands, EventBridge schedule management, Step Functions operations, and Lambda log/test operations use `[default]` directly via the `POWERUSER` group's policies, while ETL image pushes and Lambda code/configuration deployments assume `EtlDeployRole` via `[profile etl-deploy]`:
 
 ```ini
 [default]
