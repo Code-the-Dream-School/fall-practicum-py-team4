@@ -6,6 +6,8 @@ import requests
 
 from pipeline.extract import geocoding as geo
 
+pytestmark = pytest.mark.unit
+
 PAYLOAD = {
     "results": [
         {

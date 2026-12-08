@@ -1,6 +1,7 @@
 import pytest
 from src.pipeline.transform.sentiment_label import aqi_to_sentiment
 
+pytestmark = pytest.mark.unit
 
 @pytest.mark.parametrize("aqi, expected", [
     (1, "Good"),

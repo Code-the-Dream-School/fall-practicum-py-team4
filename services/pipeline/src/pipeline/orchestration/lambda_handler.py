@@ -14,9 +14,8 @@ from pipeline.load.load_gold import load_gold_air_data, load_gold_cities
 from pipeline.load.load_raw import load_raw_air_pollution, load_raw_cities
 from pipeline.utils.configuration import load_configuration
 from pipeline.transform.rolling_average import (
-    add_rolling_average,
     fetch_historical_readings,
-    get_timestamp,
+    prepare_rolling_average_updates
 )
 from pipeline.transform.transform_to_gold import (
     IncompleteAirDataError,
@@ -240,42 +239,12 @@ def _run_pipeline(event: dict[str, Any]) -> dict[str, Any]:
                     ]
 
                     stage = f"calculate_rolling_averages ({city} @ {target_date})"
-                    enriched_dataset: list[Mapping[str, Any]] = full_dataset
-                    fields = ("aqi", "pm2_5")
-                    for field in fields:
-                        enriched_dataset = [
-                            reading
-                            for reading in add_rolling_average(
-                                enriched_dataset,
-                                field=field,
-                                min_readings=144,
-                            )
-                        ]
-
-                    batch_start = min(
-                        get_timestamp(reading, index)
-                        for index, reading in enumerate(current_batch)
+                    rolling_data = prepare_rolling_average_updates(
+                        full_dataset=full_dataset,
+                        current_batch=current_batch,
+                        fields=["aqi", "pm2_5"],
+                        min_readings=144,
                     )
-                    current_timestamps = {
-                        get_timestamp(reading, index)
-                        for index, reading in enumerate(current_batch)
-                    }
-                    rolling_data = []
-                    for reading in enriched_dataset:
-                        updated_reading = dict(reading)
-                        previous_rolling = updated_reading.pop("_prev_rolling", None)
-                        if updated_reading["date_time"] < batch_start:
-                            continue
-
-                        is_current = updated_reading["date_time"] in current_timestamps
-                        rolling_changed = any(
-                            previous_rolling is None
-                            or previous_rolling.get(f"{field}_rolling_7d")
-                            != updated_reading[f"{field}_rolling_7d"]
-                            for field in fields
-                        )
-                        if is_current or rolling_changed:
-                            rolling_data.append({**updated_reading, "llm_response": None})
                     counts["transform_rolling_records"] += len(rolling_data)
 
                     if rolling_data:
