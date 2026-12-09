@@ -37,10 +37,11 @@ Because the pipelines run on an EventBridge schedule, the alarms are configured 
 All alarms publish state changes (`In alarm`) to a single SNS topic:
 
 * **SNS Topic Name:** `etl-pipeline-alerts`
-* **Topic ARN:** `arn:aws:sns:us-east-2:037590970192:etl-pipeline-alerts`
+* **Topic ARN:** `arn:aws:sns:us-east-2:<AWS_ACCOUNT_ID>:etl-pipeline-alerts`
 * **Protocol:** `Email`
 * **Recipients:**
   * Camilo Ochoa
+  * William Vasquez
 ---
 
 
@@ -54,7 +55,6 @@ aws cloudwatch set-alarm-state \
   --alarm-name "etl-pipeline-errors" \
   --state-value ALARM \
   --state-reason "Testing SNS email delivery" \
-  --profile etl-deploy \
   --region us-east-2
 ```
 *(The alarm will automatically return to `OK` on its next 5-minute evaluation cycle.)*

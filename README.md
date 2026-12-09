@@ -1,63 +1,93 @@
 # City Air Tracker
 
-This repo contains a Code the Dream-friendly batch ETL project that:
+City Air Tracker is a batch data engineering and analytics application that monitors historical air quality. It collects weather and air pollution data, transforms raw API payloads into curated Supabase (PostgreSQL) tables, generates LLM-powered air quality summaries, and serves an interactive Streamlit dashboard.
 
-1. Geocodes global cities to lat/lon
-2. Pulls OpenWeather Air Pollution historical data
-3. Transforms PostgreSQL-backed raw response records into a gold dataset
-4. Writes the gold dataset to PostgreSQL
-5. Serves a React dashboard backed by a Python API over PostgreSQL data
+## Architecture Overview
 
-The pipeline uses DB-first gold persistence by default, with PostgreSQL as the primary gold-data target
-City configuration, geocoding cache, and raw extract persistence are in PostgreSQL as runtime state.
-The same PostgreSQL runtime path can target either local Docker/Postgres or managed Azure Database for PostgreSQL through environment configuration.
+1. **Geocoding & Planning (`etl-pipeline`):** Reads cities from `services/pipeline/config/cities.txt`, geocodes new cities to latitude/longitude using Open-Meteo, and plans missing dates against existing Supabase records.
+2. **Extraction & Transformation (`etl-pipeline`):** Pulls historical air pollution and weather data from OpenWeather, stores raw responses in Supabase, and loads transformed metrics and 7-day rolling averages into gold tables.
+3. **LLM Enrichment (`enrichment-pipeline`):** Generates natural-language air quality insights and summaries via OpenRouter and persists them to Supabase.
+4. **Cloud Orchestration & Dashboard:** Runs on AWS using containerized AWS Lambda functions orchestrated by AWS Step Functions + EventBridge, secrets stored in AWS Systems Manager (SSM) Parameter Store, and a Streamlit web dashboard hosted on AWS ECS Fargate.
 
-## Team repository setup (Sprint 0)
+---
 
-One student should complete the initial setup below. These instructions follow the repository setup used in the Code the Dream Python 100 homework repository.
+## Run Locally
 
-1. Sign into your GitHub, and create a repository for your team's City Air Tracker project. It must be a public repository. Do not create a `.gitignore` or a `README.md`.
-2. On your computer, clone the [`city-air-tracker-student`](https://github.com/Code-the-Dream-School/city-air-tracker-student) repository. (Do not clone the repository you just created.)
-3. Change to the `city-air-tracker-student` directory you just cloned. Enter the following commands, replacing `team-repository-owner` and `team-repository-name` with the values for the repository your team created:
+### 1. Clone & Set Up Python Environment
 
-```shell
-# if you use SSH authentication:
-git remote set-url origin git@github.com:team-repository-owner/team-repository-name.git
+```bash
+git clone https://github.com/Code-the-Dream-School/fall-practicum-py-team4.git
+cd fall-practicum-py-team4
 
-# if you use token-based authentication:
-git remote set-url origin https://github.com/team-repository-owner/team-repository-name
+python -m venv .venv
+source .venv/bin/activate        # macOS / Linux / Windows Git Bash
+# .venv\Scripts\Activate.ps1     # Windows PowerShell
 
-git remote add upstream https://github.com/Code-the-Dream-School/city-air-tracker-student
-git push origin main
+pip install -r requirements.txt
 ```
 
-4. In the team's new GitHub repository, add every student and mentor on the team as a collaborator.
-5. All other team members should clone the new team repository:
+### 2. Configure Environment Variables
 
-```shell
-git clone https://github.com/team-repository-owner/team-repository-name.git
-cd team-repository-name
-git remote add upstream https://github.com/Code-the-Dream-School/city-air-tracker-student
+Create a `.env` file in the repository root with your Supabase, OpenWeather, and OpenRouter credentials (keep values **unquoted** so both Python and Docker `--env-file` parse them cleanly):
+
+```env
+SUPABASE_URL=https://<your-project>.supabase.co
+SUPABASE_KEY=<your-supabase-key>
+OPENWEATHER_API_KEY=<your-openweather-api-key>
+OPENROUTER_API_KEY=<your-openrouter-api-key>
+OPENROUTER_MODEL=openrouter/free
 ```
 
-Each team member can confirm both remotes with:
+### 3. Run the ETL & LLM Enrichment Pipelines
 
-```shell
-git remote -v
+Use `services/pipeline/run_flow.py` from the repository root to run the ETL phase, the LLM enrichment phase, or both sequentially:
+
+```bash
+# Run incremental ETL only (default)
+python services/pipeline/run_flow.py --phase etl --mode incremental
+
+# Run ETL for specific cities with a date cap
+python services/pipeline/run_flow.py --phase etl --mode incremental --cities "Charlotte" "Tokyo" --max-dates 3
+
+# Run LLM enrichment only
+python services/pipeline/run_flow.py --phase enrichment --max-batches 5
+
+# Run both ETL and LLM enrichment end-to-end
+python services/pipeline/run_flow.py --phase all --mode incremental --max-dates 3 --max-batches 5
 ```
 
-`origin` should point to the team's repository. `upstream` should point to the Code the Dream starter repository.
+### 4. Run the Streamlit Dashboard Locally
 
-## Running tests
-
-From the repository root, with dependencies installed (`pip install -r requirements.txt`):
-
-```shell
-python -m pytest
+```bash
+python -m streamlit run services/pipeline/dashboard/app.py
 ```
 
-## Additional docs
+Open `http://localhost:8501` in your browser. (To test the containerized dashboard locally via Docker instead, see [Dashboard Deployment & Operations](./docs/dashboard_deployment.md).)
 
-Browse [Docs table of Contents](./docs/docs_toc.md) for the full categorized index.
+### 5. Run Tests
 
-For deploying the ingestion handler to AWS Lambda and triggering it with EventBridge, see [AWS Lambda ingestion](./docs/lambda_ingestion.md).
+Run the unit test suite (excluding live integration tests):
+
+```bash
+python -m pytest -m "not integration"
+```
+
+---
+
+## Run on AWS Cloud (`us-east-2`)
+
+Cloud deployment, IAM security guardrails, and operational runbooks are organized by responsibility under `./docs/`:
+
+1. **One-Time IAM & CLI/Docker Authentication Setup:**  
+   Configure `~/.aws/config` (`--profile etl-deploy`), `amazon-ecr-credential-helper` (`ecr-login`), and review least-privilege IAM roles and GitHub Actions OIDC policies in [AWS IAM Policies & Team Auth Setup](./docs/aws_iam_policies_team_setup.md).
+
+2. **Deploy & Invoke ETL and Enrichment Lambdas (`etl-pipeline` & `enrichment-pipeline`):**  
+   Build the shared `linux/amd64` container image, push to ECR (`fall-practicum-py-team4`), update both Lambda functions, and run manual verification invocations using [AWS Lambda Ingestion & Deployment](./docs/lambda_ingestion.md).
+
+3. **Deploy, Start & Stop the Streamlit Dashboard (`py4-dashboard` on ECS Fargate):**  
+   Build and push `:latest` to ECR (`fall-practicum-py-team4-dashboard`), scale the Fargate service between `0` and `1` tasks, retrieve the public IP, and inspect `/ecs/py4-dashboard-task` logs using [Streamlit Dashboard Deployment & Operations](./docs/dashboard_deployment.md).
+
+4. **Cloud Inventory, Monitoring & Verification Runbook:**  
+   Review deployed AWS resources, CloudWatch alarms, AWS Budgets alerts, local-vs-cloud differences, and database verification checks in [Deployment Notes](./docs/deployment_notes.md) and [CloudWatch Alarm Documentation](./docs/cloudwatch_alarm_documentation.md).
+
+*Browse [Docs Table of Contents](./docs/docs_toc.md) for the full project documentation index.*
