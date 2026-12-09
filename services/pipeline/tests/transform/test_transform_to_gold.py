@@ -1,11 +1,10 @@
 import copy
 import logging
-import os
 import pytest
 
 from datetime import datetime, timezone
-from dotenv import load_dotenv
 from pipeline.transform.transform_to_gold import (
+    IncompleteAirDataError,
     convert_unix_to_datetime,
     parse_air_data,
     transform_air_data,
@@ -44,6 +43,8 @@ SAMPLE_RAW_CITY_PAYLOAD = {
     'extracted_at': '2026-11-01'
 }
 
+BASE_START_UNIX = 1746057600  # 2025-05-01 00:00:00 UTC
+
 SAMPLE_RAW_AIR_PAYLOAD = {
     "city": "new york",
     "target_date": "2025-05-01",
@@ -58,49 +59,18 @@ SAMPLE_RAW_AIR_PAYLOAD = {
                     "aqi": 2
                 },
                 "components": {
-                    "co": 207.09,
+                    "co": round(207.09 + hour, 2),
                     "no": 0.12,
-                    "no2": 11.75,
+                    "no2": round(11.75 + hour * 0.1, 2),
                     "o3": 90.7,
                     "so2": 1.28,
-                    "pm2_5": 8.56,
+                    "pm2_5": round(8.56 + hour * 0.2, 2),
                     "pm10": 10.69,
                     "nh3": 0.82
                 },
-                "dt": 1746057600
-            },
-            {
-                "main": {
-                    "aqi": 2
-                },
-                "components": {
-                    "co": 212.69,
-                    "no": 0,
-                    "no2": 12.28,
-                    "o3": 83.31,
-                    "so2": 1.17,
-                    "pm2_5": 9.37,
-                    "pm10": 11.82,
-                    "nh3": 0.84
-                },
-                "dt": 1746061200
-            },
-            {
-                "main": {
-                    "aqi": 2
-                },
-                "components": {
-                    "co": 217.08,
-                    "no": 0,
-                    "no2": 12.32,
-                    "o3": 78.33,
-                    "so2": 1.07,
-                    "pm2_5": 10.01,
-                    "pm10": 12.59,
-                    "nh3": 0.82
-                },
-                "dt": 1746064800
+                "dt": BASE_START_UNIX + (hour * 3600)
             }
+            for hour in range(24)
         ]
     },
     "request_params": {
@@ -122,36 +92,10 @@ SAMPLE_GOLD_CITY = {
 
 SAMPLE_GOLD_AIR = [
     {
-        "date_time": datetime(2025, 5, 1, 0, 0, tzinfo=timezone.utc),
-        "co": 207.09,
-        "pm2_5": 8.56,
-        "no2": 11.75,
-        "aqi": 2,
-        "retrieve_date": "2026-10-31",
-        "sentiment_label": "Fair",
-        "city_id": 1,
-        "aqi_rolling_7d": 0.0,
-        "pm2_5_rolling_7d": 0.0,
-        "llm_response": None
-    },
-    {
-        "date_time": datetime(2025, 5, 1, 1, 0, tzinfo=timezone.utc),
-        "co": 212.69,
-        "pm2_5": 9.37,
-        "no2": 12.28,
-        "aqi": 2,
-        "retrieve_date": "2026-10-31",
-        "sentiment_label": "Fair",
-        "city_id": 1,
-        "aqi_rolling_7d": 0.0,
-        "pm2_5_rolling_7d": 0.0,
-        "llm_response": None
-    },
-    {
-        "date_time": datetime(2025, 5, 1, 2, 0, tzinfo=timezone.utc),
-        "co": 217.08,
-        "pm2_5": 10.01,
-        "no2": 12.32,
+        "date_time": datetime(2025, 5, 1, hour, 0, tzinfo=timezone.utc),
+        "co": round(207.09 + hour, 2),
+        "pm2_5": round(8.56 + hour * 0.2, 2),
+        "no2": round(11.75 + hour * 0.1, 2),
         "aqi": 2,
         "retrieve_date": "2026-10-31",
         "sentiment_label": "Fair",
@@ -160,6 +104,7 @@ SAMPLE_GOLD_AIR = [
         "pm2_5_rolling_7d": 0.0,
         "llm_response": None
     }
+    for hour in range(24)
 ]
 
 # --- Tests ---
@@ -206,6 +151,20 @@ def test_parse_air_data():
     assert flat_air == SAMPLE_GOLD_AIR
 
 @pytest.mark.unit
+def test_parse_air_data_incomplete_readings():
+    air_record = copy.deepcopy(SAMPLE_RAW_AIR_PAYLOAD)
+    air_record["payload"]["list"] = air_record["payload"]["list"][:23]
+    with pytest.raises(IncompleteAirDataError, match="23/24"):
+        parse_air_data(air_record, 1)
+
+@pytest.mark.unit
+def test_parse_air_data_incomplete_timestamped_readings():
+    air_record = copy.deepcopy(SAMPLE_RAW_AIR_PAYLOAD)
+    del air_record["payload"]["list"][0]["dt"]
+    with pytest.raises(IncompleteAirDataError, match="23/24"):
+        parse_air_data(air_record, 1)
+
+@pytest.mark.unit
 def test_parse_validation_fail():
     air_record = {**copy.deepcopy(SAMPLE_RAW_AIR_PAYLOAD), "city": TEST_CITY, "extracted_at": 0}
     with pytest.raises(RuntimeError):
@@ -237,10 +196,9 @@ def test_missing_air_variable():
 def test_incorrect_city_id():
     air_record = {**copy.deepcopy(SAMPLE_RAW_AIR_PAYLOAD), "city": TEST_CITY}
     with pytest.raises(ValueError):
-            transform_air_data(air_record, 0)
+        transform_air_data(air_record, 0)
 
 @pytest.mark.unit
 def test_empty_air_data():
-    city_id = 1
     with pytest.raises(ValueError):
         transform_air_data({}, 0)

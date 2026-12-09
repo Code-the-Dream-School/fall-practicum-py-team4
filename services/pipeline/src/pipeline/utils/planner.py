@@ -191,19 +191,63 @@ class AirPollutionPlanner:
       )
       raise
 
-      # A date is complete if it has all 24 hourly records
+    # A date is complete if it has all 24 hourly records
     completed_dates = {d for d, count in date_counts.items() if count >= 24}
     expected_dates = set(expected_dates)
     return sorted(list(expected_dates - completed_dates))
 
+  def _filter_upstream_gaps(self, city_name: str, candidate_dates: list[str]) -> list[str]:
+    """Excludes dates already recorded in raw_air_pollution with fewer than 24 readings."""
+    if not candidate_dates:
+      return []
 
-  def create_execution_plan(self, max_dates_per_city: int = None) -> list[dict]:
+    normalized_city = city_name.strip().lower()
+    try:
+      response = (
+          self.supabase.table("raw_air_pollution")
+          .select("target_date, payload")
+          .eq("city", normalized_city)
+          .in_("target_date", candidate_dates)
+          .execute()
+      )
+    except Exception:
+      logger.warning(
+          f"Could not inspect raw_air_pollution for upstream gaps (city='{normalized_city}'); "
+          "proceeding with full candidate list."
+      )
+      return candidate_dates
+
+    known_incomplete_dates = set()
+    for row in response.data or []:
+      if not isinstance(row, dict):
+        continue
+      target_date = str(row.get("target_date", ""))[:10]
+      payload = row.get("payload") or {}
+      readings = payload.get("list") if isinstance(payload, dict) else None
+      if target_date and isinstance(readings, list) and len(readings) < 24:
+        known_incomplete_dates.add(target_date)
+
+    if known_incomplete_dates:
+      logger.warning(
+          f"Skipping {len(known_incomplete_dates)} known upstream incomplete date(s) for '{normalized_city}': "
+          f"{sorted(known_incomplete_dates)}"
+      )
+
+    return [d for d in candidate_dates if d not in known_incomplete_dates]
+
+  def create_execution_plan(
+      self,
+      max_dates_per_city: int = None,
+      skip_upstream_gaps: bool = True,
+  ) -> list[dict]:
     """Returns an execution plan listing every city, its corresponding id and
     a chronological chunk of specific dates it needs to fetch (oldest-first),
     ensuring accurate sequential 7-day rolling average calculations.
     
     :param max_dates_per_city: Limits the number of missing dates processed 
     per city in this run (e.g., 7 days at a time).
+    :param skip_upstream_gaps: Skips dates already persisted in raw_air_pollution
+    with fewer than 24 hourly readings.
     """
 
     logger.info("Generating execution plan...")
@@ -220,9 +264,11 @@ class AirPollutionPlanner:
         missing_dates = list(standard_expected_dates)
       else:
         missing_dates = self.get_missing_dates_for_city_id(city_id, expected_dates=standard_expected_dates)
+        if skip_upstream_gaps and missing_dates:
+          missing_dates = self._filter_upstream_gaps(city_name, missing_dates)
 
       if missing_dates:
-        # Apply batch limit AFTER sorting so slicing grabs the correct end of the spectrum
+        # Apply batch limit AFTER sorting and gap filtering so slicing grabs valid dates
         if max_dates_per_city and len(missing_dates) > max_dates_per_city:
           # Take only the first N dates for this batch
           missing_dates = missing_dates[:max_dates_per_city]

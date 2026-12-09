@@ -7,6 +7,10 @@ from pipeline.transform.sentiment_label import aqi_to_sentiment
 log = logging.getLogger(__name__)
 
 
+class IncompleteAirDataError(ValueError):
+    """Raised when an upstream source returns fewer than 24 hourly readings for a day."""
+
+
 def convert_unix_to_datetime(unix: int) -> datetime:
     """
     Converts a unix timestamp to a UTC datetime object.
@@ -15,6 +19,7 @@ def convert_unix_to_datetime(unix: int) -> datetime:
 
     date_time = datetime.fromtimestamp(unix, timezone.utc)
     return date_time.replace(minute=0, second=0, microsecond=0)
+
 
 def transform_city_data(city_record: dict) -> dict:
     """Takes a raw city record. Enriches the record and returns a dictionary"""
@@ -56,14 +61,27 @@ def transform_city_data(city_record: dict) -> dict:
 
     return validated_record.model_dump()
 
+
 def parse_air_data(air_record: dict, city_id: int) -> list[dict]:
     """
     Flattens each hourly reading in the air record into a row for gold_air_data.
-    Skips readings with no timestamp; other missing values are stored as None.
+    Raises IncompleteAirDataError if fewer than 24 valid hourly readings are present.
     """
 
     retrieve_date = air_record.get("extracted_at")
+    target_date = air_record.get("target_date", "unknown")
     readings = air_record.get("payload", {}).get("list", [])
+
+    if len(readings) < 24:
+        log.warning(
+            "Incomplete air pollution payload for city_id %s (target_date=%s): expected 24 readings, got %d.",
+            city_id,
+            target_date,
+            len(readings),
+        )
+        raise IncompleteAirDataError(
+            f"Incomplete air pollution data for city_id={city_id} on {target_date}: got {len(readings)}/24 readings."
+        )
 
     flat_air_records = []
     for reading in readings:
@@ -85,7 +103,18 @@ def parse_air_data(air_record: dict, city_id: int) -> list[dict]:
             "pm2_5_rolling_7d": 0.0,        # replaced after transform
             "llm_response": None            # replaced after transform
         })
-        
+
+    if len(flat_air_records) < 24:
+        log.warning(
+            "Fewer than 24 timestamped readings for city_id %s (target_date=%s): %d valid readings.",
+            city_id,
+            target_date,
+            len(flat_air_records),
+        )
+        raise IncompleteAirDataError(
+            f"Incomplete timestamped air pollution data for city_id={city_id} on {target_date}: got {len(flat_air_records)}/24 readings."
+        )
+
     try:
         validated_air_records = GoldAirData.model_validate({'gold_air_data': flat_air_records})
     except Exception as e:

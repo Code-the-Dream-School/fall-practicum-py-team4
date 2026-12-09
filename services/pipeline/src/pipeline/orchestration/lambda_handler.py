@@ -1,6 +1,5 @@
 import json
 import logging
-import math
 import os
 from collections.abc import Mapping
 from pathlib import Path
@@ -19,7 +18,11 @@ from pipeline.transform.rolling_average import (
     fetch_historical_readings,
     get_timestamp,
 )
-from pipeline.transform.transform_to_gold import transform_air_data, transform_city_data
+from pipeline.transform.transform_to_gold import (
+    IncompleteAirDataError,
+    transform_air_data,
+    transform_city_data,
+)
 from pipeline.utils.planner import AirPollutionPlanner
 from pipeline.utils.track_runs_lambda import track_run
 
@@ -101,6 +104,7 @@ def _run_pipeline(event: dict[str, Any]) -> dict[str, Any]:
         "transform_cities": 0,
         "load_gold_cities": 0,
         "extract_air_pollution": 0,
+        "skipped_pollution_days": 0,
         "load_raw_air_pollution": 0,
         "transform_air_records": 0,
         "transform_rolling_records": 0,
@@ -115,6 +119,7 @@ def _run_pipeline(event: dict[str, Any]) -> dict[str, Any]:
         "counts": counts,
         "succeeded_cities": [],
         "failed_cities": [],
+        "skipped_dates": [],
     }
 
     try:
@@ -204,10 +209,20 @@ def _run_pipeline(event: dict[str, Any]) -> dict[str, Any]:
                     )
 
                     stage = f"transform_air_pollution ({city} @ {target_date})"
-                    current_batch: list[Mapping[str, Any]] = [
-                        reading
-                        for reading in transform_air_data(raw_data, city_id)
-                    ]
+                    try:
+                        current_batch: list[Mapping[str, Any]] = [
+                            reading
+                            for reading in transform_air_data(raw_data, city_id)
+                        ]
+                    except IncompleteAirDataError as error:
+                        counts["skipped_pollution_days"] += 1
+                        result["skipped_dates"].append({
+                            "city": city,
+                            "date": target_date,
+                            "reason": str(error),
+                        })
+                        logger.warning("[SKIP_INCOMPLETE_DAY] %s", error)
+                        continue
                     counts["transform_air_records"] += len(current_batch)
 
                     if not current_batch:
