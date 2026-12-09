@@ -1,6 +1,5 @@
 import json
 import logging
-import math
 import os
 from collections.abc import Mapping
 from pathlib import Path
@@ -55,8 +54,10 @@ def _parse_event(event: dict[str, Any]) -> tuple[list[str], str, int | None]:
         cities = load_cities()
 
     if not isinstance(cities, list):
-        logger.exception('Cities not in a list format.')
         raise ValueError('Cities must be in the format of a list.')
+
+    if not cities: 
+        raise ValueError("No cities configured to process.")
 
     mode = details.get("mode", "incremental")
     if mode not in ("incremental", "backfill"):
@@ -124,9 +125,6 @@ def _run_pipeline(event: dict[str, Any]) -> dict[str, Any]:
             supabase_client = create_client(supabase_url, supabase_key)
         else:
             raise ValueError("SUPABASE_URL and SUPABASE_KEY must be configured.")
-
-        stage = "load_cities"
-        result["cities"] = cities
 
         stage = "planning"
         planner = AirPollutionPlanner(
