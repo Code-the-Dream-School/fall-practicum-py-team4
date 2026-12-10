@@ -1,6 +1,6 @@
 # Cloud Deployment Summary & Runbook
 
-**Last Updated:** 2026-12-09  
+**Last Updated:** 2026-12-10  
 **Environment:** `prod`  
 **AWS Region:** `us-east-2`  
 **AWS Account ID:** `<AWS_ACCOUNT_ID>`
@@ -48,10 +48,10 @@
 
 ### Lambda Compute Settings
 
-| Function | Memory (MB) | Timeout (Seconds) | Ephemeral Storage (MB) | Architecture |
-| :--- | :--- | :--- | :--- | :--- |
-| `etl-pipeline` | `512` | `900` | `512` | `x86_64` |
-| `enrichment-pipeline` | `512` | `900` | `512` | `x86_64` |
+| Function | Memory (MB) | Timeout (Seconds) | Ephemeral Storage (MB) | Reserved Concurrency | Architecture |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `etl-pipeline` | `512` | `900` | `512` | `1` | `x86_64` |
+| `enrichment-pipeline` | `512` | `900` | `512` | `1` | `x86_64` |
 
 ### SSM Parameter Store Mapping
 
@@ -211,7 +211,11 @@ LIMIT 3;
 
 ### Known Issues & Operational Notes
 - **Shared ECR Image Requirement:** Both `etl-pipeline` and `enrichment-pipeline` share `fall-practicum-py-team4`. Because AWS Lambda pins `@sha256:` digests and ECR retains only the last 3 images, every ETL image push must update both Lambda functions to prevent `StateReasonCode: ImageDeleted` errors.
-- **CI/CD Deployment and Scope:** GitHub Actions CI/CD deployment is being configured for the batch Lambdas (`etl-pipeline` and `enrichment-pipeline`) only. The Streamlit dashboard (`py4-dashboard-cluster`) intentionally remains on a manual ECR `:latest` push workflow (see `dashboard_deployment.md`) since it stays scaled to `0` between demos.
+
+- **CI/CD Deployment and Scope:** Automated GitHub Actions CI/CD deployment (`.github/workflows/deploy.yml`) is active for pushes/merges to `main`. Each run assumes `EtlDeployRole` via OIDC (`repo:Code-the-Dream-School@65357669/fall-practicum-py-team4@1396633356:ref:refs/heads/main`), builds the `linux/amd64` container image without provenance/SBOM attestations, pushes it to `fall-practicum-py-team4` tagged with `${{ github.sha }}`, and updates `etl-pipeline` and then `enrichment-pipeline` sequentially (`aws lambda wait function-updated-v2`). Because `etl-pipeline` updates and waits first, a build, push, or `etl-pipeline` update failure halts the workflow before `enrichment-pipeline` is modified. Workflow failures appear in the GitHub Actions **Deploy Lambda Function** run log, and deployed digests/states can be verified via `aws lambda get-function` (see `lambda_deployment.md`). The Streamlit dashboard (`py4-dashboard-cluster`) intentionally remains on a manual ECR `:latest` push workflow (see `dashboard_deployment.md`) since it stays scaled to `0` between demos.
+
+- **Reserved Concurrency (`1`):** Both `etl-pipeline` and `enrichment-pipeline` are capped at `1` concurrent execution to prevent overlapping runs (e.g., manual tests colliding with scheduled Step Functions executions), avoid duplicate batch processing, and cap worst-case concurrency spend.
+
 - **Automated Scheduling & Logging:** Automated scheduling (EventBridge → Step Functions) and CloudWatch log retention are still being configured; pipelines are currently invoked manually.
 
 ### Open Questions
