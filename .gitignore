@@ -157,3 +157,7 @@ data/
 *.pid
 .tools/
 .DS_Store
+
+# AWS response
+etl_response.json
+response.json
