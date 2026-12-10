@@ -1,2 +1,7 @@
 # cities.txt
 New York
+Los Angeles
+San Francisco
+Chicago
+Washington D.C.
+Boston

@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from pipeline.orchestration import lambda_handler as handler
+from pipeline.transform.transform_to_gold import IncompleteAirDataError
 from pipeline.utils import configuration
 
 
@@ -116,6 +117,7 @@ def test_lambda_handler_plans_and_runs_stages(lambda_dependencies, monkeypatch, 
             "transform_cities": 0,
             "load_gold_cities": 0,
             "extract_air_pollution": 1,
+            "skipped_pollution_days": 0,
             "load_raw_air_pollution": 1,
             "transform_air_records": 2,
             "transform_rolling_records": 2,
@@ -123,6 +125,7 @@ def test_lambda_handler_plans_and_runs_stages(lambda_dependencies, monkeypatch, 
         },
         "succeeded_cities": ["new york"],
         "failed_cities": [],
+        "skipped_dates": [],
     }
     planner_factory.assert_called_once_with(
         cities=["New York"],
@@ -145,6 +148,77 @@ def test_lambda_handler_plans_and_runs_stages(lambda_dependencies, monkeypatch, 
         2
     )
     assert json.loads(caplog.records[-1].message)["status"] == "SUCCESS"
+
+
+def test_lambda_handler_skips_incomplete_air_data_day(
+    lambda_dependencies, monkeypatch, caplog
+):
+    caplog.set_level(logging.WARNING)
+    _, _, planner, _ = lambda_dependencies
+    planner.create_execution_plan.return_value = [
+        {
+            "city_name": "new york",
+            "city_id": 7,
+            "missing_dates": ["2025-01-01", "2025-01-02"],
+        }
+    ]
+    valid_batch = [
+        {
+            "date_time": datetime(2025, 1, 2, hour, tzinfo=timezone.utc),
+            "aqi": 2,
+            "pm2_5": 8.5,
+        }
+        for hour in range(2)
+    ]
+    monkeypatch.setattr(
+        handler,
+        "extract",
+        Mock(return_value={"city": "new york", "payload": {"list": []}}),
+    )
+    monkeypatch.setattr(handler, "load_raw_air_pollution", Mock(return_value=1))
+    monkeypatch.setattr(
+        handler,
+        "transform_air_data",
+        Mock(
+            side_effect=[
+                IncompleteAirDataError(
+                    "Incomplete air pollution data for city_id=7 on 2025-01-01: got 18/24 readings."
+                ),
+                valid_batch,
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        handler, "fetch_historical_readings", Mock(return_value=valid_batch)
+    )
+    monkeypatch.setattr(
+        handler,
+        "add_rolling_average",
+        Mock(
+            side_effect=lambda rows, field, min_readings: [
+                {**row, f"{field}_rolling_7d": 12.5} for row in rows
+            ]
+        ),
+    )
+    monkeypatch.setattr(handler, "load_gold_air_data", Mock(return_value=2))
+
+    result = handler.lambda_handler(EVENT, None)
+
+    assert result["status"] == "SUCCESS"
+    assert result["counts"]["extract_air_pollution"] == 2
+    assert result["counts"]["load_raw_air_pollution"] == 2
+    assert result["counts"]["skipped_pollution_days"] == 1
+    assert result["counts"]["load_gold_air_records"] == 2
+    assert result["succeeded_cities"] == ["new york"]
+    assert result["failed_cities"] == []
+    assert result["skipped_dates"] == [
+        {
+            "city": "new york",
+            "date": "2025-01-01",
+            "reason": "Incomplete air pollution data for city_id=7 on 2025-01-01: got 18/24 readings.",
+        }
+    ]
+    assert any("[SKIP_INCOMPLETE_DAY]" in rec.message for rec in caplog.records)
 
 
 def test_cache_miss_loads_gold_city_before_processing(

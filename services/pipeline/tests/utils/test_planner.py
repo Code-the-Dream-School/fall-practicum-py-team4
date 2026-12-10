@@ -30,6 +30,8 @@ def test_planner_backfill_mode_empty_database(mock_supabase_client):
       table_mock.select.return_value.eq.return_value.limit.return_value.execute.return_value = mock_city_response
     elif table_name == "gold_air_data":
       table_mock.select.return_value.eq.return_value.gte.return_value.lte.return_value.execute.return_value = mock_data_response
+    elif table_name == "raw_air_pollution":
+      table_mock.select.return_value.eq.return_value.in_.return_value.execute.return_value = MagicMock(data=[])
     elif table_name == "pipeline_runs":
       # Backfill mode doesn't query pipeline_runs, but safe to mock empty
       table_mock.select.return_value.eq.return_value.eq.return_value.order.return_value.limit.return_value.execute.return_value = MagicMock(data=[])
@@ -179,6 +181,8 @@ def test_planner_partial_gaps_and_incomplete_days(mock_supabase_client):
       table_mock.select.return_value.eq.return_value.limit.return_value.execute.return_value = mock_city_response
     elif table_name == "gold_air_data":
       table_mock.select.return_value.eq.return_value.gte.return_value.lte.return_value.execute.return_value = mock_data_response
+    elif table_name == "raw_air_pollution":
+      table_mock.select.return_value.eq.return_value.in_.return_value.execute.return_value = MagicMock(data=[])
     elif table_name == "pipeline_runs":
       table_mock.select.return_value.eq.return_value.eq.return_value.order.return_value.limit.return_value.execute.return_value = MagicMock(data=[])
     return table_mock
@@ -199,6 +203,114 @@ def test_planner_partial_gaps_and_incomplete_days(mock_supabase_client):
 
   # Day before yesterday SHOULD be in missing dates (it only had 10 records)
   assert day_before_str in missing_dates
+
+
+@pytest.mark.unit
+def test_planner_skips_known_upstream_incomplete_dates(mock_supabase_client):
+  """Dates in raw_air_pollution with < 24 readings are skipped while complete raw dates remain scheduled."""
+  today = datetime.now(timezone.utc).date()
+  d1 = (today - timedelta(days=3)).strftime("%Y-%m-%d")
+  d2 = (today - timedelta(days=2)).strftime("%Y-%m-%d")
+  d3 = (today - timedelta(days=1)).strftime("%Y-%m-%d")
+
+  mock_city_response = MagicMock(data=[{"id": "city-uuid-la-101"}])
+  mock_gold_response = MagicMock(data=[])
+  mock_raw_response = MagicMock(
+      data=[
+          {"target_date": d1, "payload": {"list": [{"dt": i} for i in range(12)]}},  # upstream gap
+          {"target_date": d2, "payload": {"list": [{"dt": i} for i in range(24)]}},  # full raw, missing in gold
+      ]
+  )
+
+  def table_side_effect(table_name):
+    table_mock = MagicMock()
+    if table_name == "gold_cities":
+      table_mock.select.return_value.eq.return_value.limit.return_value.execute.return_value = mock_city_response
+    elif table_name == "gold_air_data":
+      table_mock.select.return_value.eq.return_value.gte.return_value.lte.return_value.execute.return_value = mock_gold_response
+    elif table_name == "raw_air_pollution":
+      table_mock.select.return_value.eq.return_value.in_.return_value.execute.return_value = mock_raw_response
+    return table_mock
+
+  mock_supabase_client.table.side_effect = table_side_effect
+
+  planner = AirPollutionPlanner(
+      cities=["Los Angeles"],
+      mode="backfill",
+      window_days=3,
+      supabase_client=mock_supabase_client,
+  )
+  plan = planner.create_execution_plan()
+
+  assert len(plan) == 1
+  assert plan[0]["missing_dates"] == [d2, d3]
+
+
+@pytest.mark.unit
+def test_planner_can_disable_skip_upstream_gaps(mock_supabase_client):
+  """Passing skip_upstream_gaps=False keeps incomplete raw dates in the execution plan."""
+  today = datetime.now(timezone.utc).date()
+  d1 = (today - timedelta(days=1)).strftime("%Y-%m-%d")
+
+  mock_city_response = MagicMock(data=[{"id": "city-uuid-la-101"}])
+  mock_raw_response = MagicMock(
+      data=[{"target_date": d1, "payload": {"list": [{"dt": 1}]}}]
+  )
+
+  def table_side_effect(table_name):
+    table_mock = MagicMock()
+    if table_name == "gold_cities":
+      table_mock.select.return_value.eq.return_value.limit.return_value.execute.return_value = mock_city_response
+    elif table_name == "gold_air_data":
+      table_mock.select.return_value.eq.return_value.gte.return_value.lte.return_value.execute.return_value = MagicMock(data=[])
+    elif table_name == "raw_air_pollution":
+      table_mock.select.return_value.eq.return_value.in_.return_value.execute.return_value = mock_raw_response
+    return table_mock
+
+  mock_supabase_client.table.side_effect = table_side_effect
+
+  planner = AirPollutionPlanner(
+      cities=["Los Angeles"],
+      mode="backfill",
+      window_days=1,
+      supabase_client=mock_supabase_client,
+  )
+  plan = planner.create_execution_plan(skip_upstream_gaps=False)
+
+  assert len(plan) == 1
+  assert plan[0]["missing_dates"] == [d1]
+
+
+@pytest.mark.unit
+def test_planner_falls_back_when_raw_air_pollution_query_fails(mock_supabase_client):
+  """If raw_air_pollution fails to query, planner logs a warning and returns all candidate missing dates."""
+  today = datetime.now(timezone.utc).date()
+  d1 = (today - timedelta(days=1)).strftime("%Y-%m-%d")
+
+  mock_city_response = MagicMock(data=[{"id": "city-uuid-la-101"}])
+
+  def table_side_effect(table_name):
+    table_mock = MagicMock()
+    if table_name == "gold_cities":
+      table_mock.select.return_value.eq.return_value.limit.return_value.execute.return_value = mock_city_response
+    elif table_name == "gold_air_data":
+      table_mock.select.return_value.eq.return_value.gte.return_value.lte.return_value.execute.return_value = MagicMock(data=[])
+    elif table_name == "raw_air_pollution":
+      table_mock.select.return_value.eq.return_value.in_.return_value.execute.side_effect = RuntimeError("raw lookup failed")
+    return table_mock
+
+  mock_supabase_client.table.side_effect = table_side_effect
+
+  planner = AirPollutionPlanner(
+      cities=["Los Angeles"],
+      mode="backfill",
+      window_days=1,
+      supabase_client=mock_supabase_client,
+  )
+  plan = planner.create_execution_plan()
+
+  assert len(plan) == 1
+  assert plan[0]["missing_dates"] == [d1]
 
 
 @pytest.mark.unit

@@ -1,6 +1,7 @@
 from typing import Any, Literal
 from pathlib import Path
 from prefect import flow, get_run_logger
+from pipeline.transform.transform_to_gold import IncompleteAirDataError
 from pipeline.utils.track_runs import log_flow_success, log_flow_failure
 from pipeline.orchestration.tasks import (
     generate_execution_plan,
@@ -56,6 +57,7 @@ def main_etl_flow(
         "counts": {
             "extract_geocoding": 0,
             "extract_pollution_days": 0,
+            "skipped_pollution_days": 0,
             "load_raw_cities": 0,
             "load_raw_pollution_batches": 0,
             "transform_cities": 0,
@@ -69,6 +71,7 @@ def main_etl_flow(
         "error": None,
         "succeeded_cities": [],
         "failed_cities": [],
+        "skipped_dates": [],
     }
 
     logger.info(f"[RUN START] Starting ETL Pipeline for {len(cities)} cities, mode: {mode} and {max_dates_per_city} dates per city")
@@ -156,7 +159,17 @@ def main_etl_flow(
 
                 current_stage = f"TRANSFORM_AIR_POLLUTION ({city_name} @ {target_date})"
                 logger.info(f"[STAGE START: {current_stage}] Transforming air records and 7d rolling averages")
-                air_count, formatted_gold = transform_air(pollution_data, city_id)
+                try:
+                    air_count, formatted_gold = transform_air(pollution_data, city_id)
+                except IncompleteAirDataError as e:
+                    result_summary["counts"]["skipped_pollution_days"] += 1
+                    result_summary["skipped_dates"].append({
+                        "city": city_name,
+                        "date": target_date,
+                        "reason": str(e),
+                    })
+                    logger.warning(f"[STAGE SKIPPED: {current_stage}] {e}")
+                    continue
                 result_summary["counts"]["transform_air_records"] += air_count
 
                 current_stage = f"FETCH_HISTORICAL_AIR_DATA ({city_name})"
