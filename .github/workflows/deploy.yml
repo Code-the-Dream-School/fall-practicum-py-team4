@@ -15,7 +15,6 @@ jobs:
     env:
       AWS_REGION: us-east-2
       ECR_REPOSITORY: fall-practicum-py-team4
-      LAMBDA_FUNCTION: etl-pipeline
 
     steps:
       - name: Checkout code
@@ -54,15 +53,28 @@ jobs:
           IMAGE_TAG: ${{ github.sha }}
         run: docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
 
-      - name: Update Lambda function to use the new image
+      - name: Update etl-pipeline to use the new image
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
         run: |
           aws lambda update-function-code \
-            --function-name "$LAMBDA_FUNCTION" \
+            --function-name etl-pipeline \
             --image-uri "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
             --region "$AWS_REGION"
 
-      - name: Wait for Lambda update to complete
-        run: aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION" --region "$AWS_REGION"
+      - name: Wait for etl-pipeline update to complete
+        run: aws lambda wait function-updated-v2 --function-name etl-pipeline --region "$AWS_REGION"
+
+      - name: Update enrichment-pipeline to use the new image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          aws lambda update-function-code \
+            --function-name enrichment-pipeline \
+            --image-uri "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
+            --region "$AWS_REGION"
+
+      - name: Wait for enrichment-pipeline update to complete
+        run: aws lambda wait function-updated-v2 --function-name enrichment-pipeline --region "$AWS_REGION"
