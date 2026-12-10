@@ -1,7 +1,11 @@
 import pytest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
-from pipeline.transform.rolling_average import add_rolling_average, fetch_historical_readings
+from pipeline.transform.rolling_average import (
+    add_rolling_average,
+    fetch_historical_readings,
+    prepare_rolling_average_updates,
+)
 
 
 @pytest.mark.unit
@@ -90,7 +94,7 @@ def test_fetch_historical_readings_success():
         city_id=1,
         current_readings=current_readings,
         city_name="Charlotte",
-        table_name="gold_cities"
+        table_name="gold_air_data"
     )
 
     # Verify history was parsed into datetime and prepended
@@ -190,3 +194,81 @@ def test_rolling_average_blocks_sparse_gap_with_min_readings():
 
     enriched = add_rolling_average(readings, field="aqi", min_readings=144)
     assert enriched[-1]["aqi_rolling_7d"] == 0
+
+@pytest.mark.unit
+def test_prepare_rolling_average_updates_empty_batch():
+    """Returns an empty list when current_batch is empty."""
+    base_time = datetime(2026, 10, 1, 0, 0, tzinfo=timezone.utc)
+    full_dataset = [{"date_time": base_time, "aqi": 10.0}]
+
+    result = prepare_rolling_average_updates(
+        full_dataset=full_dataset,
+        current_batch=[],
+        fields=["aqi"],
+        min_readings=1,
+    )
+    assert result == []
+
+
+@pytest.mark.unit
+def test_prepare_rolling_average_updates_filters_history_and_unchanged_future():
+    """Discards pre-batch history, keeps current batch, and keeps only changed downstream rows."""
+    base_time = datetime(2026, 10, 1, 0, 0, tzinfo=timezone.utc)
+
+    # 7 days of historical data before the current batch
+    history = [
+        {
+            "date_time": base_time + timedelta(days=i),
+            "aqi": 10.0,
+            "pm2_5": 5.0,
+            "_prev_rolling": {"aqi_rolling_7d": 0, "pm2_5_rolling_7d": 0},
+        }
+        for i in range(7)
+    ]
+
+    # Current batch at day 7
+    current_batch = [
+        {"date_time": base_time + timedelta(days=7), "aqi": 20.0, "pm2_5": 15.0}
+    ]
+
+    # Downstream row at day 8 whose rolling average changed (prev was 10.0, new will be > 10.0)
+    future_changed = {
+        "date_time": base_time + timedelta(days=8),
+        "aqi": 20.0,
+        "pm2_5": 15.0,
+        "_prev_rolling": {"aqi_rolling_7d": 10.0, "pm2_5_rolling_7d": 5.0},
+    }
+
+    # Downstream row at day 9 whose rolling average matches _prev_rolling (should be skipped)
+    # Window for day 9 covers days 3..9 -> [10, 10, 10, 10, 20, 20, 20] -> avg = 100/7 = 14.29
+    # pm2_5 covers [5, 5, 5, 5, 15, 15, 15] -> avg = 65/7 = 9.29
+    future_unchanged = {
+        "date_time": base_time + timedelta(days=9),
+        "aqi": 20.0,
+        "pm2_5": 15.0,
+        "_prev_rolling": {"aqi_rolling_7d": 14.29, "pm2_5_rolling_7d": 9.29},
+    }
+
+    full_dataset = history + current_batch + [future_changed, future_unchanged]
+
+    updates = prepare_rolling_average_updates(
+        full_dataset=full_dataset,
+        current_batch=current_batch,
+        fields=["aqi", "pm2_5"],
+        min_readings=1,
+    )
+
+    assert len(updates) == 2
+    assert [u["date_time"] for u in updates] == [
+        base_time + timedelta(days=7),
+        base_time + timedelta(days=8),
+    ]
+
+    for row in updates:
+        assert "_prev_rolling" not in row
+        assert row["llm_response"] is None
+        assert "aqi_rolling_7d" in row
+        assert "pm2_5_rolling_7d" in row
+
+    # Verify original input dicts were not mutated
+    assert "_prev_rolling" in future_changed

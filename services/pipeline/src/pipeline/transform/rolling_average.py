@@ -122,3 +122,46 @@ def add_rolling_average(
         result.append({**reading, f"{field}_rolling_7d": average})
 
     return result
+
+def prepare_rolling_average_updates(
+    full_dataset: list[Mapping[str, Any]],
+    current_batch: list[Mapping[str, Any]],
+    fields: list[str],
+    min_readings: int = 144,
+) -> list[dict[str, Any]]:
+    """
+    Calculates 7-day rolling averages for multiple fields and returns only
+    the rows that need to be upserted into gold_air_data (current batch rows
+    plus any downstream rows whose rolling averages changed).
+    """
+    if not current_batch:
+        return []
+
+    enriched_readings = full_dataset
+    for field in fields:
+        enriched_readings = add_rolling_average(
+            enriched_readings,
+            field=field,
+            min_readings=min_readings,
+        )
+
+    batch_start = min(get_timestamp(r, i) for i, r in enumerate(current_batch))
+    current_ts_set = {get_timestamp(r, i) for i, r in enumerate(current_batch)}
+
+    updates = []
+    for r in enriched_readings:
+        prev = r.get("_prev_rolling")
+        if r["date_time"] < batch_start:
+            continue
+
+        is_current = r["date_time"] in current_ts_set
+        rolling_changed = any(
+            prev is None or prev.get(f"{field}_rolling_7d") != r[f"{field}_rolling_7d"]
+            for field in fields
+        )
+
+        if is_current or rolling_changed:
+            clean_row = {k: v for k, v in r.items() if k != "_prev_rolling"}
+            updates.append({**clean_row, "llm_response": None})
+
+    return updates

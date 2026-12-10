@@ -1,6 +1,9 @@
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
+import pytest
+
+pytestmark = pytest.mark.unit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'dashboard'))
 from database import fetch_air_data

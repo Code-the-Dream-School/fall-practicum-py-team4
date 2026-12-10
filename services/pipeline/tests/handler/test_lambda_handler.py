@@ -76,25 +76,6 @@ def test_lambda_handler_plans_and_runs_stages(lambda_dependencies, monkeypatch, 
         }
         for hour in range(2)
     ]
-    monkeypatch.setattr(handler, "extract", Mock(return_value=raw_data))
-    monkeypatch.setattr(handler, "load_raw_air_pollution", Mock(return_value=1))
-    monkeypatch.setattr(handler, "transform_air_data", Mock(return_value=current_batch))
-    monkeypatch.setattr(
-        handler, "fetch_historical_readings", Mock(return_value=current_batch)
-    )
-    monkeypatch.setattr(
-        handler,
-        "add_rolling_average",
-        Mock(
-            side_effect=lambda rows, field, min_readings: [
-                {**row, f"{field}_rolling_7d": 12.5} for row in rows
-            ]
-        ),
-    )
-    monkeypatch.setattr(handler, "load_gold_air_data", Mock(return_value=2))
-
-    result = handler.lambda_handler(EVENT, Mock(aws_request_id="lambda-request-id"))
-
     expected_gold_rows = [
         {
             **reading,
@@ -104,6 +85,21 @@ def test_lambda_handler_plans_and_runs_stages(lambda_dependencies, monkeypatch, 
         }
         for reading in current_batch
     ]
+    monkeypatch.setattr(handler, "extract", Mock(return_value=raw_data))
+    monkeypatch.setattr(handler, "load_raw_air_pollution", Mock(return_value=1))
+    monkeypatch.setattr(handler, "transform_air_data", Mock(return_value=current_batch))
+    monkeypatch.setattr(
+        handler, "fetch_historical_readings", Mock(return_value=current_batch)
+    )
+    monkeypatch.setattr(
+        handler,
+        "prepare_rolling_average_updates",
+        Mock(return_value=expected_gold_rows),
+    )
+    monkeypatch.setattr(handler, "load_gold_air_data", Mock(return_value=2))
+
+    result = handler.lambda_handler(EVENT, Mock(aws_request_id="lambda-request-id"))
+
     assert result == {
         "status": "SUCCESS",
         "mode": "incremental",
@@ -136,10 +132,12 @@ def test_lambda_handler_plans_and_runs_stages(lambda_dependencies, monkeypatch, 
     handler.extract.assert_called_once_with(
         "new york", 40.7128, -74.006, "2025-01-01"
     )
-    assert [
-        (call.kwargs["field"], call.kwargs["min_readings"])
-        for call in handler.add_rolling_average.call_args_list
-    ] == [("aqi", 144), ("pm2_5", 144)]
+    handler.prepare_rolling_average_updates.assert_called_once_with(
+        full_dataset=current_batch,
+        current_batch=current_batch,
+        fields=["aqi", "pm2_5"],
+        min_readings=144,
+    )
     handler.load_gold_air_data.assert_called_once_with(supabase, expected_gold_rows)
     handler.track_run.assert_called_once_with(
         "City Air Tracker ETL", run_id="lambda-request-id"
@@ -170,6 +168,15 @@ def test_lambda_handler_skips_incomplete_air_data_day(
         }
         for hour in range(2)
     ]
+    expected_gold_rows = [
+        {
+            **reading,
+            "aqi_rolling_7d": 12.5,
+            "pm2_5_rolling_7d": 12.5,
+            "llm_response": None,
+        }
+        for reading in valid_batch
+    ]
     monkeypatch.setattr(
         handler,
         "extract",
@@ -193,12 +200,8 @@ def test_lambda_handler_skips_incomplete_air_data_day(
     )
     monkeypatch.setattr(
         handler,
-        "add_rolling_average",
-        Mock(
-            side_effect=lambda rows, field, min_readings: [
-                {**row, f"{field}_rolling_7d": 12.5} for row in rows
-            ]
-        ),
+        "prepare_rolling_average_updates",
+        Mock(return_value=expected_gold_rows),
     )
     monkeypatch.setattr(handler, "load_gold_air_data", Mock(return_value=2))
 
@@ -252,7 +255,7 @@ def test_cache_miss_loads_gold_city_before_processing(
     handler.load_gold_cities.assert_called_once_with(supabase, gold_city)
 
 
-def test_rolling_average_only_reloads_changed_downstream_rows(
+def test_rolling_average_updates_passed_to_gold_loader(
     lambda_dependencies, monkeypatch
 ):
     _, supabase, _, _ = lambda_dependencies
@@ -261,29 +264,40 @@ def test_rolling_average_only_reloads_changed_downstream_rows(
         "date_time": batch_start,
         "aqi": 2,
         "pm2_5": 8.5,
-        "kind": "current",
     }
-    unchanged_future = {
-        "date_time": batch_start + timedelta(days=1),
-        "aqi": 2,
-        "pm2_5": 8.5,
-        "kind": "unchanged",
-        "_prev_rolling": {"aqi_rolling_7d": 3.0, "pm2_5_rolling_7d": 4.0},
-    }
-    changed_future = {
-        "date_time": batch_start + timedelta(days=2),
-        "aqi": 2,
-        "pm2_5": 8.5,
-        "kind": "changed",
-        "_prev_rolling": {"aqi_rolling_7d": 3.0, "pm2_5_rolling_7d": 4.0},
-    }
-    historical_before_batch = {
-        "date_time": batch_start - timedelta(hours=1),
-        "aqi": 2,
-        "pm2_5": 8.5,
-        "kind": "past",
-        "_prev_rolling": {"aqi_rolling_7d": 3.0, "pm2_5_rolling_7d": 4.0},
-    }
+    historical_dataset = [
+        {
+            "date_time": batch_start - timedelta(hours=1),
+            "aqi": 2,
+            "pm2_5": 8.5,
+            "_prev_rolling": {"aqi_rolling_7d": 3.0, "pm2_5_rolling_7d": 4.0},
+        },
+        current,
+        {
+            "date_time": batch_start + timedelta(days=2),
+            "aqi": 2,
+            "pm2_5": 8.5,
+            "_prev_rolling": {"aqi_rolling_7d": 3.0, "pm2_5_rolling_7d": 4.0},
+        },
+    ]
+    prepared_updates = [
+        {
+            "date_time": batch_start,
+            "aqi": 2,
+            "pm2_5": 8.5,
+            "aqi_rolling_7d": 0.0,
+            "pm2_5_rolling_7d": 0.0,
+            "llm_response": None,
+        },
+        {
+            "date_time": batch_start + timedelta(days=2),
+            "aqi": 2,
+            "pm2_5": 8.5,
+            "aqi_rolling_7d": 3.0,
+            "pm2_5_rolling_7d": 5.0,
+            "llm_response": None,
+        },
+    ]
     monkeypatch.setattr(
         handler,
         "extract",
@@ -294,47 +308,58 @@ def test_rolling_average_only_reloads_changed_downstream_rows(
     monkeypatch.setattr(
         handler,
         "fetch_historical_readings",
-        Mock(
-            return_value=[
-                historical_before_batch,
-                current,
-                unchanged_future,
-                changed_future,
-            ]
-        ),
+        Mock(return_value=historical_dataset),
     )
-
-    def add_rolling(readings, field, min_readings):
-        result = []
-        for reading in readings:
-            updated = dict(reading)
-            if reading["kind"] == "current":
-                updated[f"{field}_rolling_7d"] = 0.0
-            elif reading["kind"] == "unchanged":
-                updated[f"{field}_rolling_7d"] = reading["_prev_rolling"][
-                    f"{field}_rolling_7d"
-                ]
-            else:
-                updated[f"{field}_rolling_7d"] = reading["_prev_rolling"][
-                    f"{field}_rolling_7d"
-                ] + (1.0 if reading["kind"] == "changed" and field == "pm2_5" else 0.0)
-            result.append(updated)
-        return result
-
-    monkeypatch.setattr(handler, "add_rolling_average", add_rolling)
+    monkeypatch.setattr(
+        handler,
+        "prepare_rolling_average_updates",
+        Mock(return_value=prepared_updates),
+    )
     monkeypatch.setattr(handler, "load_gold_air_data", Mock(return_value=2))
 
     result = handler.lambda_handler(EVENT, None)
 
-    loaded_rows = handler.load_gold_air_data.call_args.args[1]
-    assert [row["date_time"] for row in loaded_rows] == [
-        batch_start,
-        changed_future["date_time"],
-    ]
-    assert all(row["llm_response"] is None for row in loaded_rows)
-    assert all("_prev_rolling" not in row for row in loaded_rows)
-    assert result["counts"]["transform_rolling_records"] == 2
     handler.fetch_historical_readings.assert_called_once()
+    handler.prepare_rolling_average_updates.assert_called_once_with(
+        full_dataset=historical_dataset,
+        current_batch=[current],
+        fields=["aqi", "pm2_5"],
+        min_readings=144,
+    )
+    handler.load_gold_air_data.assert_called_once_with(supabase, prepared_updates)
+    assert result["counts"]["transform_rolling_records"] == 2
+    assert result["counts"]["load_gold_air_records"] == 2
+
+
+def test_rolling_average_empty_updates_skips_gold_load(
+    lambda_dependencies, monkeypatch
+):
+    _, _, _, _ = lambda_dependencies
+    current = {
+        "date_time": datetime(2025, 1, 1, tzinfo=timezone.utc),
+        "aqi": 2,
+        "pm2_5": 8.5,
+    }
+    monkeypatch.setattr(
+        handler,
+        "extract",
+        Mock(return_value={"city": "new york", "payload": {"list": []}}),
+    )
+    monkeypatch.setattr(handler, "load_raw_air_pollution", Mock(return_value=1))
+    monkeypatch.setattr(handler, "transform_air_data", Mock(return_value=[current]))
+    monkeypatch.setattr(
+        handler, "fetch_historical_readings", Mock(return_value=[current])
+    )
+    monkeypatch.setattr(
+        handler, "prepare_rolling_average_updates", Mock(return_value=[])
+    )
+    monkeypatch.setattr(handler, "load_gold_air_data", Mock())
+
+    result = handler.lambda_handler(EVENT, None)
+
+    handler.load_gold_air_data.assert_not_called()
+    assert result["counts"]["transform_rolling_records"] == 0
+    assert result["counts"]["load_gold_air_records"] == 0
 
 
 def test_load_cities_ignores_blank_lines_and_comments(tmp_path):
@@ -411,6 +436,8 @@ def test_lambda_handler_logs_stage_and_reraises_failure(
         ("mode", "invalid"),
         ("max_dates_per_city", 0),
         ("max_dates_per_city", True),
+        ("cities", []),
+        ("cities", "New York"),
     ],
 )
 def test_lambda_handler_rejects_invalid_planner_options(
