@@ -30,6 +30,8 @@ To enforce least-privilege access across the batch ETL pipeline, LLM enrichment 
 
     * **Inspect Lambda Logs, Metrics & Alarms:** Read/filter CloudWatch log streams in `arn:aws:logs:us-east-2:<AWS_ACCOUNT_ID>:log-group:/aws/lambda/etl-pipeline:*` (`logs:DescribeLogGroups`, `logs:DescribeLogStreams`, `logs:GetLogEvents`, `logs:FilterLogEvents`) and inspect CloudWatch metrics and alarms (`cloudwatch:GetMetricData`, `cloudwatch:GetMetricStatistics`, `cloudwatch:ListMetrics`, `cloudwatch:DescribeAlarms`).
 
+    * **Manage & Inspect ETL Dead-Letter Queues (SQS):** List queues in the console (`sqs:ListQueues`) and create, configure, tag, inspect, poll, purge, and delete `city-air-tracker-*` dead-letter queues (`sqs:CreateQueue`, `sqs:DeleteQueue`, `sqs:GetQueueUrl`, `sqs:GetQueueAttributes`, `sqs:SetQueueAttributes`, `sqs:TagQueue`, `sqs:ListQueueTags`, `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:PurgeQueue` on `arn:aws:sqs:us-east-2:<AWS_ACCOUNT_ID>:city-air-tracker-*`) to capture failed EventBridge rule invocations.
+
   * **Step Functions Orchestration & Enrichment Observability (`StepFunctionsTeamAccess` customer managed policy on `POWERUSER`):** Attached as a customer managed policy (to stay within the IAM group's 5,120-character inline policy limit), granting teammates direct permissions using their default AWS credentials to:
 
     * **Build, Run & Inspect Workflows:** List and validate state machines in Workflow Studio (`states:ListStateMachines`, `states:ListActivities`, `states:ValidateStateMachineDefinition`, `iam:ListRoles`) and create, update, delete, start, stop, and inspect executions on `arn:aws:states:us-east-2:<AWS_ACCOUNT_ID>:stateMachine:city-air-tracker-*`.
@@ -92,7 +94,7 @@ To enforce least-privilege access across the batch ETL pipeline, LLM enrichment 
 
 * **GitHub Actions CI/CD Federation (OIDC):** Uses the AWS IAM OpenID Connect provider (`arn:aws:iam::<AWS_ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com`) so workflows on `main` assume `EtlDeployRole` (`sts:AssumeRoleWithWebIdentity`) for temporary per-run credentials without long-lived IAM access keys.
 
-* **Amazon EventBridge:** Scheduled trigger rules managed by developers via `EtlScheduleAndObservabilityAccess` on `POWERUSER` (kept modest to stay within AWS Free Tier limits).
+* **Amazon EventBridge & Dead-Letter Queue (SQS):** Scheduled trigger rules managed by developers via `EtlScheduleAndObservabilityAccess` on `POWERUSER` (kept modest to stay within AWS Free Tier limits). Failed EventBridge target invocations (after EventBridge's built-in retry policy exhausts or on invocation/permission errors) are routed to `city-air-tracker-daily-dlq` (`arn:aws:sqs:us-east-2:<AWS_ACCOUNT_ID>:city-air-tracker-daily-dlq`), which authorizes `events.amazonaws.com` to call `sqs:SendMessage` via an SQS resource-based access policy.
 
 * **AWS Step Functions (`StepFunctionsPipelineRole` & `EventBridgeStartStepFunctionsRole`):** Coordinates the daily 8:00 AM EST (`cron(0 13 * * ? *)` UTC) Standard workflow (`city-air-tracker-*`), invoking `etl-pipeline` first and transitioning to `enrichment-pipeline` on both success and failure (`Catch` on `States.ALL`). EventBridge assumes `EventBridgeStartStepFunctionsRole` (`states:StartExecution` scoped to `city-air-tracker-*`), and Step Functions assumes `StepFunctionsPipelineRole` (`lambda:InvokeFunction` scoped to `etl-pipeline` and `enrichment-pipeline`). Stays within the AWS Free Tier (4,000 free Standard state transitions/month vs. ~100/month used).
 

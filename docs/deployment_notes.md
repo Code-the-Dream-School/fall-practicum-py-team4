@@ -42,6 +42,22 @@
   * `/ecs/py4-dashboard-task`
 * **Cost Monitoring (AWS Budgets):** Configured with a `$10.00` monthly cost threshold alarm to alert the team early against unexpected spend.
 
+### EventBridge Dead-Letter Queue (`city-air-tracker-daily-dlq`)
+
+* **What Is Captured:** Raw EventBridge scheduled event JSON payloads that failed to invoke the Step Functions target (for example, due to throttling, target misconfiguration, or IAM permission errors), along with SQS message attributes (`ERROR_CODE`, `ERROR_MESSAGE`, `RULE_ARN`, `TARGET_ARN`). *(Runtime exceptions inside `etl-pipeline` or `enrichment-pipeline` after Step Functions starts are handled by Step Functions `Catch: States.ALL`, CloudWatch Alarms, and `pipeline_runs` rather than this queue.)*
+
+* **Inspecting Failed Events:** Open **Amazon SQS (`us-east-2`) → `city-air-tracker-daily-dlq` → Send and receive messages → Poll for messages**, or run:
+  ```bash
+  aws sqs receive-message \
+    --queue-url [https://sqs.us-east-2.amazonaws.com/](https://sqs.us-east-2.amazonaws.com/)<AWS_ACCOUNT_ID>/city-air-tracker-daily-dlq \
+    --attribute-names All \
+    --message-attribute-names All \
+    --max-number-of-messages 5 \
+    --visibility-timeout 30 \
+    --region us-east-2
+
+* **Retrying or Discarding:** After resolving the underlying trigger issue, replay the missed run by starting the city-air-tracker-* Step Functions state machine (or invoking etl-pipeline manually), then delete the processed message from the queue via the console or aws sqs delete-message --receipt-handle "<RECEIPT_HANDLE>" (or discard it directly if a newer daily run has already caught up).
+
 ---
 
 ## 3. Runtime Configuration
