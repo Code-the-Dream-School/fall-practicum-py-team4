@@ -4,7 +4,9 @@ from unittest.mock import Mock
 import pytest
 import requests
 
-from pipeline.extract import openweather_air_pollution as air
+import pipeline.extract.extract as air
+
+pytestmark = pytest.mark.unit
 
 FAKE_KEY = "fake-key-123"
 
@@ -53,13 +55,13 @@ def test_successful_extract(mock_get):
 
     assert isinstance(result, dict)
     assert set(result) == {
-        "city", "target_date", "data", "request_params", "retrieve_date"
+        "city", "target_date", "payload", "request_params", "extracted_at"
     }
-    assert result["city"] == "New York"
+    assert result["city"] == "new york"
     assert result["target_date"] == "2025-01-01"
-    assert result["data"] == PAYLOAD
+    assert result["payload"] == PAYLOAD
     assert result["request_params"] == {"start": start, "end": end}
-    datetime.strptime(result["retrieve_date"], "%Y-%m-%d")
+    datetime.strptime(result["extracted_at"], "%Y-%m-%d")
 
     mock_get.assert_called_once_with(
         air.AIR_POLLUTION_URL + "/history",
@@ -100,16 +102,19 @@ def test_empty_measurements(mock_get):
 
     result = air.extract("New York", 40.7128, -74.006, "2025-01-01")
 
-    assert result["data"] == payload
+    assert result["payload"] == payload
 
 
 @pytest.mark.parametrize("status", [401, 429, 500])
 def test_http_error(mock_get, status):
     mock_get.return_value.status_code = status
 
-    with pytest.raises(RuntimeError, match=f"HTTP {status}"):
+    with pytest.raises(requests.exceptions.HTTPError, match=f"HTTP {status}") as exc_info:
         air.extract("New York", 40.7128, -74.006, "2025-01-01")
 
+    assert exc_info.value.response is mock_get.return_value
+    assert exc_info.value.response.status_code == status
+    assert FAKE_KEY not in str(exc_info.value)
     mock_get.return_value.json.assert_not_called()
 
 
@@ -117,10 +122,13 @@ def test_http_error(mock_get, status):
     "error_type", [requests.ConnectionError, requests.Timeout]
 )
 def test_connection_failure(mock_get, error_type):
-    mock_get.side_effect = error_type("test failure")
+    mock_get.side_effect = error_type(f"https://example.com?appid={FAKE_KEY}")
 
-    with pytest.raises(RuntimeError, match="Could not reach OpenWeather"):
+    with pytest.raises(RuntimeError, match="Could not reach OpenWeather") as exc_info:
         air.extract("New York", 40.7128, -74.006, "2025-01-01")
+
+    assert isinstance(exc_info.value.__context__, error_type)
+    assert FAKE_KEY not in str(exc_info.value)
 
 
 def test_invalid_json(mock_get):
@@ -129,4 +137,10 @@ def test_invalid_json(mock_get):
     )
 
     with pytest.raises(requests.exceptions.JSONDecodeError):
+        air.extract("New York", 40.7128, -74.006, "2025-01-01")
+
+def test_invalid_pydantic_schema(mock_get):
+    mock_get.return_value.json.return_value = {"bad_field": "data"}
+
+    with pytest.raises(RuntimeError, match="OpenWeather response failed Pydantic validation"):
         air.extract("New York", 40.7128, -74.006, "2025-01-01")
