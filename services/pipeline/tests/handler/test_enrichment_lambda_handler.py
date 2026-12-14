@@ -1,10 +1,8 @@
-
 from unittest.mock import MagicMock
-
 import pytest
-
 from pipeline.orchestration import enrichment_lambda_handler as handler
 
+pytestmark = pytest.mark.unit
 
 @pytest.fixture
 def context():

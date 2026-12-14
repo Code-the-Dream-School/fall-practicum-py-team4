@@ -3,7 +3,9 @@ import logging
 from unittest.mock import MagicMock, call
 import pytest
 
-import src.pipeline.llm_enrich.enrich as enrich
+import pipeline.llm_enrich.enrich as enrich
+
+pytestmark = pytest.mark.unit
 
 @pytest.fixture
 def supabase():
