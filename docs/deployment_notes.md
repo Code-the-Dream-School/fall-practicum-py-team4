@@ -16,8 +16,8 @@
 | **ECS Fargate Service** | `py4-dashboard-cluster` / `py4-dashboard-task-service-k8ei2rie` | `0.5 vCPU`, `1 GB` RAM, port `8501` (scaled to `0` between demos) | Hosts the containerized Streamlit dashboard. |
 | **ECR Repository** | `fall-practicum-py-team4` | `<AWS_ACCOUNT_ID>.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4` (Lifecycle: keep last 3 images) | Stores container images for `etl-pipeline` and `enrichment-pipeline`. |
 | **ECR Repository** | `fall-practicum-py-team4-dashboard` | `<AWS_ACCOUNT_ID>.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4-dashboard` (Lifecycle: keep last 3 images) | Stores container images for `py4-dashboard-cluster`. |
-| **Step Functions** | `city-air-tracker-*` *(in progress)* | Standard workflow (`etl-pipeline` → `enrichment-pipeline` on success or `States.ALL` catch) | Orchestrates sequential daily pipeline execution. |
-| **EventBridge Rule** | `TBD (in progress)` | `cron(0 13 * * ? *)` (daily at 8:00 AM EST / 13:00 UTC) | Triggers the Step Functions workflow on a daily schedule. |
+| **Step Functions** | `city-air-tracker-daily-pipeline` | Standard workflow (`etl-pipeline` → `enrichment-pipeline`, including after ETL failure) | Existing manually managed workflow; replacement is defined in the [SAM deployment runbook](./sam_info.md). |
+| **EventBridge Rule** | `city-air-tracker-daily-schedule` *(planned)* | `cron(0 13 * * ? *)` (13:00 UTC daily) | Defined in the SAM template; currently no EventBridge rule is present in the account. |
 | **SNS Topic** | `etl-pipeline-alerts` | `arn:aws:sns:us-east-2:<AWS_ACCOUNT_ID>:etl-pipeline-alerts` | Receives alarm notifications and forwards to subscribers (email). |
 | **CloudWatch Alarm** | `etl-pipeline-errors` | Metric: `Errors` (> 0) | Alerts via SNS when `etl-pipeline` fails. |
 | **CloudWatch Alarm** | `enrichment-pipeline-errors` | Metric: `Errors` (> 0) | Alerts via SNS when `enrichment-pipeline` fails. |
