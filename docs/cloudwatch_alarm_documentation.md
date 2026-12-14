@@ -6,8 +6,8 @@ This document describes the AWS CloudWatch alarms configured to monitor the City
 ## 1. Overview & Architecture
 
 Alerts are split into two AWS services:
-1. **Amazon CloudWatch Metric Alarms:** Continuously evaluate Lambda error metrics over 5-minute windows.
-2. **Amazon SNS Topic (`etl-pipeline-alerts`):** Acts as a central hub that delivers email notifications to all subscribed team members whenever an alarm transitions to the `ALARM` state.
+1. **Amazon CloudWatch Metric Alarms:** Continuously evaluate Lambda error metrics over 5-minute windows (provisioned via the `city-air-tracker-prod` SAM/CloudFormation stack in [`template.yaml`](../template.yaml)).
+2. **Amazon SNS Topic (`etl-pipeline-alerts`):** Acts as a central external hub that delivers email notifications to all subscribed team members whenever an alarm transitions to the `ALARM` state.
 
 
 ## 2. Monitored Resources & Alarms
@@ -42,6 +42,7 @@ All alarms publish state changes (`In alarm`) to a single SNS topic:
 * **Recipients:**
   * Camilo Ochoa
   * William Vasquez
+  * Dominic Campanaro
 ---
 
 

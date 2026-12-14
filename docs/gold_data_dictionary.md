@@ -94,11 +94,3 @@ with `"pm2_5"`:
   before the reading (team decision), so a partial average is never shown.
 - **Gaps:** missing hours are skipped, and the mean uses the readings present.
 - **Duplicates:** two readings with the same `date_time` raise `ValueError`.
-
-## Known gaps
-
-- `transform_to_gold.py` currently doesn't fill `sentiment_label`,
-  `aqi_rolling_7d`, `pm2_5_rolling_7d` or `llm_response`. They hold the
-  placeholders listed above.
-- Neither table has a unique key (for example on `gold_air_data`
-  `(city_id, date_time)`), so loading the same day twice inserts duplicates.

@@ -2,7 +2,7 @@
 
 This document outlines the implemented system architecture and data flow for the **City Air Tracker** project, detailing how data moves from external APIs through raw, gold, and LLM-enriched Supabase (PostgreSQL) storage, powers the Streamlit dashboard, and operates in both local and AWS cloud environments (`us-east-2`).
 
-> *For deployment commands, IAM security guardrails, and operational runbooks, see [lambda_ingestion.md](./lambda_ingestion.md), [dashboard_deployment.md](./dashboard_deployment.md), [aws_iam_policies_team_setup.md](./aws_iam_policies_team_setup.md), and [deployment_notes.md](./deployment_notes.md).*
+> *For deployment commands, IAM security guardrails, and operational runbooks, see [lambda_deployment.md](./lambda_deployment.md), [dashboard_deployment.md](./dashboard_deployment.md), [aws_iam_policies_team_setup.md](./aws_iam_policies_team_setup.md), and [deployment_notes.md](./deployment_notes.md).*
 
 ## Local System Architecture Diagram
 

@@ -100,6 +100,7 @@ celerybeat.pid
 # Environments
 .env
 .env.*
+!.env.example
 .envrc
 .venv
 env/
@@ -160,4 +161,5 @@ data/
 
 # AWS response
 etl_response.json
+enrichment_response.json
 response.json

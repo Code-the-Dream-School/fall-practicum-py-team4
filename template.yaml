@@ -173,7 +173,7 @@ Resources:
               "Arguments": {
                 "FunctionName": "${EnrichmentFunction.Arn}",
                 "Payload": {
-                  "max_batches": 1
+                  "max_batches": 12
                 }
               },
               "Retry": [
@@ -225,6 +225,14 @@ Resources:
         - Id: DailyPipeline
           Arn: !Ref DailyPipeline
           RoleArn: !Sub "arn:aws:iam::${AWS::AccountId}:role/EventBridgeStartStepFunctionsRole"
+          Input: "{}"
+          RetryPolicy:
+            MaximumEventAgeInSeconds: 3600
+            MaximumRetryAttempts: 2
+          DeadLetterConfig: !If
+            - IsProduction
+            - Arn: !Sub "arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:city-air-tracker-daily-dlq"
+            - !Ref AWS::NoValue
 
 Outputs:
   EtlFunctionName:

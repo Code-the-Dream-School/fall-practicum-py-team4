@@ -1,6 +1,6 @@
 # EventBridge Dead-Letter Queue (DLQ) Setup & Recovery
 
-City Air Tracker | AWS Region: `us-east-2` (Ohio) | Updated: December 12, 2026
+City Air Tracker | AWS Region: `us-east-2` (Ohio) | Updated: December 14, 2026
 
 ## 1. Overview & Architecture
 
@@ -56,10 +56,10 @@ The following policy was supplied and applied to the queue. It retains the accou
       "Sid": "OwnerAccess",
       "Effect": "Allow",
       "Principal": {
-        "AWS": "arn:aws:iam::037590970192:root"
+        "AWS": "arn:aws:iam::<AWS_ACCOUNT_ID>:root"
       },
       "Action": "sqs:*",
-      "Resource": "arn:aws:sqs:us-east-2:037590970192:city-air-tracker-daily-dlq"
+      "Resource": "arn:aws:sqs:us-east-2:<AWS_ACCOUNT_ID>:city-air-tracker-daily-dlq"
     },
     {
       "Sid": "AllowEventBridgeFailedEvents",
@@ -68,10 +68,10 @@ The following policy was supplied and applied to the queue. It retains the accou
         "Service": "events.amazonaws.com"
       },
       "Action": "sqs:SendMessage",
-      "Resource": "arn:aws:sqs:us-east-2:037590970192:city-air-tracker-daily-dlq",
+      "Resource": "arn:aws:sqs:us-east-2:<AWS_ACCOUNT_ID>:city-air-tracker-daily-dlq",
       "Condition": {
         "ArnEquals": {
-          "aws:SourceArn": "arn:aws:events:us-east-2:037590970192:rule/city-air-tracker-daily-schedule"
+          "aws:SourceArn": "arn:aws:events:us-east-2:<AWS_ACCOUNT_ID>:rule/city-air-tracker-daily-schedule"
         }
       }
     }
@@ -81,7 +81,7 @@ The following policy was supplied and applied to the queue. It retains the accou
 
 The owner statement permits the account to delegate SQS access; it does not independently grant every IAM user unrestricted queue access. Team members still need appropriate identity-based permissions to inspect or remove messages. Typical operator actions include `sqs:ListQueues`, `sqs:GetQueueUrl`, `sqs:GetQueueAttributes`, `sqs:ReceiveMessage`, `sqs:DeleteMessage`, and optionally `sqs:ChangeMessageVisibility`. The queue was created after an initial `sqs:CreateQueue` authorization issue was resolved; the recovery procedures below describe the permissions teammates need to inspect and remove messages.
 
-This project uses EventBridge **Rules** (`events:*`), not EventBridge Scheduler (`scheduler:*`). The console may add a resource policy statement when the queue is attached. Inspect the final policy to confirm the scoped `events.amazonaws.com` permission remains intact. If the rule is renamed, update the source ARN condition. If configuration is deployed through CLI or infrastructure as code, explicitly preserve the required queue resource policy.
+This project uses EventBridge **Rules** (`events:*`), not EventBridge Scheduler (`scheduler:*`). The console may add a resource policy statement when the queue is attached. Inspect the final policy to confirm the scoped `events.amazonaws.com` permission remains intact. If the rule is renamed, update the source ARN condition. The `city-air-tracker-prod` SAM/CloudFormation stack (`template.yaml`) manages the EventBridge rule and attaches `city-air-tracker-daily-dlq` via `DeadLetterConfig`, while the SQS queue and its access policy remain external shared account resources preserved across stack updates or deletions.
 
 No separate SQS source queue or automated consumer is required. The SQS redrive allow policy and the queue's own dead-letter destination are not needed for this EventBridge target DLQ.
 
