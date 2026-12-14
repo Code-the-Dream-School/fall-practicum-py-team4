@@ -1,31 +1,24 @@
-# Prefect Execution Planner
+# Pipeline Execution Planner (`AirPollutionPlanner`)
 
-### Execution planner for the Prefect Orchestrated Air Pollution Pipeline. 
+### Execution planner for the Air Pollution Pipeline (used by both local Prefect flows and the AWS Lambda `etl-pipeline`).
 
-The AirPollutionPlanner inspects Supabase data layers to detect and batch missing or incomplete daily air pollution records.
+`AirPollutionPlanner` inspects Supabase data layers to detect and batch missing or incomplete daily air pollution records.
 
-Maps city name to the corresponding primary keys (`city_id`) in the `gold_cities` table.
-
-If the city doesnt exists on the gold table, the planner passes the name of the city, sets `city_id` to None, and generates missing dates based strictly on the active execution mode (ensuring new cities follow the scheduled flow parameters)
-
-Queries hourly timestamp data (`date_time`) using progressive chunking to safely bypass supabase row limits (1000), flagging any calendar date with fewer than 24 records as incomplete or missing.
-
-Sorts missing dates in ascending chronological order (oldest-first) across all modes to guarantee that sequential 7-day rolling average calculations have the preceding historical data fully loaded in the database.
-
-returns a dict containing: {city_name, city_id, list[missing_dates]}
+* Maps each normalized city name to its corresponding primary key (`id`) in the `gold_cities` table.
+* If a city does not yet exist in `gold_cities`, sets `city_id` to `None` and generates candidate dates based on the active execution mode.
+* Queries hourly timestamp data (`date_time`) in `gold_air_data` using progressive date chunks (`chunk_size`, default `15` days, max `40`) to safely stay under Supabase's 1,000-row limit, flagging any calendar date up to yesterday (UTC) with fewer than 24 hourly records as incomplete or missing.
+* Optionally filters out known upstream incomplete dates (`skip_upstream_gaps=True`, default) where `raw_air_pollution` already contains fewer than 24 hourly readings for that city and date.
+* Sorts missing dates in ascending chronological order (oldest-first) across all modes—and optionally caps the batch via `max_dates_per_city`—to guarantee that sequential 7-day rolling average calculations have preceding historical data loaded in the database.
+* `create_execution_plan()` returns a `list[dict]` containing `{"city_name": str, "city_id": int | str | None, "missing_dates": list[str]}` for each city with pending dates.
 
 ### Modes & Selection Guide
 
-The AirPollutionPlanner supports two distinct operational modes, configured via the mode initialization parameter:
+`AirPollutionPlanner` supports two operational modes, configured via the `mode` initialization parameter:
 
-* <b>Backfill Mode:</b>
+* **Backfill Mode (`mode="backfill"`):**
+  * **How it is chosen:** Explicitly initialized with `mode="backfill"` (e.g., during historical bootstrapping, initial data loads, or manual remediation).
+  * **Behavior:** Ignores past `pipeline_runs` logs and inspects the full historical lookback window (`window_days`, defaulting to `67` days up to yesterday UTC) to identify and schedule missing daily records.
 
-    How it is chosen: Explicitly initialized by passing mode="backfill" (e.g., during historical bootstrapping, initial data loads, or manual error remediation).
-
-    Behavior: Ignores past run logs and inspects the full historical lookback window (window_days, defaulting to 60 days) to identify and schedule missing daily records.
-
-* <b>Incremental Mode:</b>
-
-    How it is chosen: Configured as the default (mode="incremental"), typically triggered by automated daily Prefect deployments.
-
-    Behavior: Automatically queries the pipeline_runs audit table for the most recent successful run timestamp (created_at where status == 'SUCCESS' and process == 'city_air_tracker_flow'). It sets this timestamp as the start boundary, ensuring the pipeline processes only data that has arrived since the last successful execution.
+* **Incremental Mode (`mode="incremental"`):**
+  * **How it is chosen:** Configured as the default (`mode="incremental"`), used by automated daily scheduled runs (EventBridge → Step Functions → `etl-pipeline` Lambda, or local Prefect deployments).
+  * **Behavior:** Queries `pipeline_runs` for the most recent successful run timestamp (`created_at` where `status == 'SUCCESS'` and `process == 'City Air Tracker ETL'`), using that run's UTC date as the start boundary (or falling back to yesterday UTC if no prior successful run exists).

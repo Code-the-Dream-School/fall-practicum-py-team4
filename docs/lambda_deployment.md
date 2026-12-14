@@ -4,7 +4,7 @@ Both `etl-pipeline` and `enrichment-pipeline` are deployed as container-image AW
 
 * **`etl-pipeline`** (`pipeline.orchestration.lambda_handler.lambda_handler`): Reads city names from `config/cities.txt`, uses `AirPollutionPlanner` to select missing dates, geocodes new cities into `gold_cities`, pulls OpenWeather historical air pollution data, computes 7-day rolling averages, and upserts raw and gold tables in Supabase.
 
-* **`enrichment-pipeline`** (overrides the container `CMD` to `pipeline.orchestration.enrichment_lambda_handler.lambda_handler`): Reads unenriched gold air quality records from Supabase, generates natural-language air quality summaries via OpenRouter (`openrouter/free`), and writes the enriched insights back to Supabase.
+* **`enrichment-pipeline`** (overrides the container `CMD` to `pipeline.orchestration.enrichment_lambda_handler.lambda_handler`): Reads unenriched gold air quality records from Supabase, generates natural-language air quality summaries via OpenRouter (configured via the OPENROUTER_MODEL SSM parameter), and writes the enriched insights back to Supabase.
 
 On failure, both handlers log the failed stage and partial counts and re-raise so AWS Lambda, Step Functions, and CloudWatch Alarms report a failed invocation.
 
@@ -66,7 +66,7 @@ Secrets are fetched at invocation time from SSM and are never logged or baked in
 
 ### 3. Orchestration & Monitoring
 
-- **Scheduling & Chaining:** The intended daily schedule is an EventBridge rule at `cron(0 13 * * ? *)` UTC, targeting a Standard Step Functions workflow that runs `etl-pipeline` followed by `enrichment-pipeline`, including after ETL failure. The rule and workflow are defined in the [SAM deployment runbook](./sam_info.md); the rule remains disabled in the test stack and is enabled only for production cutover. The live account currently has the workflow but no EventBridge rule, so scheduled runs are not active until that cutover.
+- **Scheduling & Chaining:** The daily schedule (`city-air-tracker-daily-schedule` at `cron(0 13 * * ? *)` UTC, `ENABLED`) triggers the Standard Step Functions workflow (`city-air-tracker-daily-pipeline`), which runs `etl-pipeline` followed by `enrichment-pipeline` (`max_batches: 12`), including after ETL failure. Both functions, the workflow, the schedule (with `city-air-tracker-daily-dlq` attached), and the CloudWatch alarms are managed by the `city-air-tracker-prod` SAM/CloudFormation stack (`template.yaml`; see the [SAM deployment runbook](./sam_info.md)).
 - **Alarms & Logs:** CloudWatch Alarms (`etl-pipeline-errors` and `enrichment-pipeline-errors`, `Errors >= 1` over 5 minutes) publish failure notifications to the `etl-pipeline-alerts` SNS topic. Execution logs stream to `/aws/lambda/etl-pipeline` and `/aws/lambda/enrichment-pipeline`. See [CloudWatch alarm documentation](./cloudwatch_alarm_documentation.md) for threshold rules and alert testing.
 
 ## Build, Push & Deploy Container Image

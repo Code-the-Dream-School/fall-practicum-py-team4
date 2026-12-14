@@ -62,7 +62,7 @@ Student-led deliverables and milestones setup for a 6-week course:
 
 Student-led deliverables and milestones setup for a 10-week course:
 
-- [Sprint 0](./milestones/10_week/sprint0.md)
+- [Sprint 0]
 - [Sprint 1](./milestones/10_week/sprint1.md)
 - [Sprint 2](./milestones/10_week/sprint2.md)
 - [Sprint 3](./milestones/10_week/sprint3.md)

@@ -1,6 +1,6 @@
 # Cloud Deployment Summary & Runbook
 
-**Last Updated:** 2026-12-10  
+**Last Updated:** 2026-12-14  
 **Environment:** `prod`  
 **AWS Region:** `us-east-2`  
 **AWS Account ID:** `<AWS_ACCOUNT_ID>`
@@ -16,8 +16,9 @@
 | **ECS Fargate Service** | `py4-dashboard-cluster` / `py4-dashboard-task-service-k8ei2rie` | `0.5 vCPU`, `1 GB` RAM, port `8501` (scaled to `0` between demos) | Hosts the containerized Streamlit dashboard. |
 | **ECR Repository** | `fall-practicum-py-team4` | `<AWS_ACCOUNT_ID>.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4` (Lifecycle: keep last 3 images) | Stores container images for `etl-pipeline` and `enrichment-pipeline`. |
 | **ECR Repository** | `fall-practicum-py-team4-dashboard` | `<AWS_ACCOUNT_ID>.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4-dashboard` (Lifecycle: keep last 3 images) | Stores container images for `py4-dashboard-cluster`. |
-| **Step Functions** | `city-air-tracker-daily-pipeline` | Standard workflow (`etl-pipeline` → `enrichment-pipeline`, including after ETL failure) | Existing manually managed workflow; replacement is defined in the [SAM deployment runbook](./sam_info.md). |
-| **EventBridge Rule** | `city-air-tracker-daily-schedule` *(planned)* | `cron(0 13 * * ? *)` (13:00 UTC daily) | Defined in the SAM template; currently no EventBridge rule is present in the account. |
+| **CloudFormation / SAM Stack** | `city-air-tracker-prod` | Defined in [`template.yaml`](../template.yaml) (see [`sam_info.md`](./sam_info.md)) | Manages the production Lambdas, Step Functions state machine, EventBridge schedule, and CloudWatch alarms. |
+| **Step Functions** | `city-air-tracker-daily-pipeline` | Standard workflow (`etl-pipeline` → `enrichment-pipeline` with `max_batches: 12`, including after ETL failure) | Orchestrates daily sequential execution via SAM stack `city-air-tracker-prod`. |
+| **EventBridge Rule** | `city-air-tracker-daily-schedule` | `cron(0 13 * * ? *)` (13:00 UTC daily), `ENABLED`, target input `{}`, DLQ `city-air-tracker-daily-dlq` | Triggers `city-air-tracker-daily-pipeline` daily with 2 retries (3600s max age) and SQS DLQ fallback. |
 | **SNS Topic** | `etl-pipeline-alerts` | `arn:aws:sns:us-east-2:<AWS_ACCOUNT_ID>:etl-pipeline-alerts` | Receives alarm notifications and forwards to subscribers (email). |
 | **CloudWatch Alarm** | `etl-pipeline-errors` | Metric: `Errors` (> 0) | Alerts via SNS when `etl-pipeline` fails. |
 | **CloudWatch Alarm** | `enrichment-pipeline-errors` | Metric: `Errors` (> 0) | Alerts via SNS when `enrichment-pipeline` fails. |
@@ -49,12 +50,13 @@
 * **Inspecting Failed Events:** Open **Amazon SQS (`us-east-2`) → `city-air-tracker-daily-dlq` → Send and receive messages → Poll for messages**, or run:
   ```bash
   aws sqs receive-message \
-    --queue-url [https://sqs.us-east-2.amazonaws.com/](https://sqs.us-east-2.amazonaws.com/)<AWS_ACCOUNT_ID>/city-air-tracker-daily-dlq \
+    --queue-url https://sqs.us-east-2.amazonaws.com/<AWS_ACCOUNT_ID>/city-air-tracker-daily-dlq \
     --attribute-names All \
     --message-attribute-names All \
     --max-number-of-messages 5 \
     --visibility-timeout 30 \
     --region us-east-2
+  ```
 
 * **Retrying or Discarding:** After resolving the underlying trigger issue, replay the missed run by starting the city-air-tracker-* Step Functions state machine (or invoking etl-pipeline manually), then delete the processed message from the queue via the console or aws sqs delete-message --receipt-handle "<RECEIPT_HANDLE>" (or discard it directly if a newer daily run has already caught up).
 
@@ -85,7 +87,7 @@
 
 | Dimension | Local Development | AWS Cloud Deployment | Notes / Trade-offs |
 | :--- | :--- | :--- | :--- |
-| **Orchestration** | **Prefect** (local flows, tasks, retries, UI) | **AWS Lambda + EventBridge** (serverless event-driven execution) | Lambda removes the need to host a Prefect server/worker, though complex DAG retries and observability shift to CloudWatch/EventBridge. |
+| **Orchestration** | **Prefect** (local flows, tasks, retries, UI) | **AWS Step Functions + EventBridge + Lambda (deployed via AWS SAM)** (serverless event-driven execution) | Lambda removes the need to host a Prefect server/worker, though complex DAG retries and observability shift to CloudWatch/EventBridge. |
 | **Configuration & Secrets** | **`.env` file** (loaded via `python-dotenv` or shell) | **AWS SSM Parameter Store** (fetched at runtime or injected via deploy script/IaC) | SSM provides centralized secret rotation, KMS encryption, and IAM-scoped access without committing secrets to disk. |
 | **Packaging** | **ZIP / Local Python virtualenv** | **Container Image (ECR)** | Container images bypass Lambda's 250 MB unzipped size limit, allowing heavier data dependencies (e.g., `pandas`, `numpy`) and consistent OS-level libraries. |
 
@@ -228,11 +230,13 @@ LIMIT 3;
 ### Known Issues & Operational Notes
 - **Shared ECR Image Requirement:** Both `etl-pipeline` and `enrichment-pipeline` share `fall-practicum-py-team4`. Because AWS Lambda pins `@sha256:` digests and ECR retains only the last 3 images, every ETL image push must update both Lambda functions to prevent `StateReasonCode: ImageDeleted` errors.
 
+- **CloudFormation `ImageUri` Drift vs. CI/CD Updates:** GitHub Actions (`.github/workflows/deploy.yml`) updates `etl-pipeline` and `enrichment-pipeline` directly via `aws lambda update-function-code` on merges to `main`, rather than re-running `aws cloudformation deploy`. Because `fall-practicum-py-team4` retains only the 3 most recent images in ECR, the original `ImageUri` parameter stored in the `city-air-tracker-prod` stack metadata will eventually expire after 3+ newer pushes. This causes no runtime outage (live Lambdas point to the newest digest), but if re-running `aws cloudformation deploy` or recreating the stack later, pass the latest commit-SHA tag currently in ECR rather than the initial deployment tag.
+
 - **CI/CD Deployment and Scope:** Automated GitHub Actions CI/CD deployment (`.github/workflows/deploy.yml`) is active for pushes/merges to `main`. Each run assumes `EtlDeployRole` via OIDC (`repo:Code-the-Dream-School@65357669/fall-practicum-py-team4@1396633356:ref:refs/heads/main`), builds the `linux/amd64` container image without provenance/SBOM attestations, pushes it to `fall-practicum-py-team4` tagged with `${{ github.sha }}`, and updates `etl-pipeline` and then `enrichment-pipeline` sequentially (`aws lambda wait function-updated-v2`). Because `etl-pipeline` updates and waits first, a build, push, or `etl-pipeline` update failure halts the workflow before `enrichment-pipeline` is modified. Workflow failures appear in the GitHub Actions **Deploy Lambda Function** run log, and deployed digests/states can be verified via `aws lambda get-function` (see `lambda_deployment.md`). The Streamlit dashboard (`py4-dashboard-cluster`) intentionally remains on a manual ECR `:latest` push workflow (see `dashboard_deployment.md`) since it stays scaled to `0` between demos.
 
 - **Reserved Concurrency (`1`):** Both `etl-pipeline` and `enrichment-pipeline` are capped at `1` concurrent execution to prevent overlapping runs (e.g., manual tests colliding with scheduled Step Functions executions), avoid duplicate batch processing, and cap worst-case concurrency spend.
 
-- **Automated Scheduling & Logging:** Automated scheduling (EventBridge → Step Functions) and CloudWatch log retention are still being configured; pipelines are currently invoked manually.
+- **Automated Scheduling & CloudWatch Log Retention:** Automated daily scheduling (`city-air-tracker-daily-schedule` at `13:00 UTC` → `city-air-tracker-daily-pipeline`) is live and managed via the `city-air-tracker-prod` SAM/CloudFormation stack (`template.yaml`). CloudWatch log groups (`/aws/lambda/...` and `/ecs/py4-dashboard-task`) remain external to the SAM stack; a log retention policy (e.g., 14 or 30 days) still needs to be applied.
 
 ### Open Questions
 - **CloudWatch Log Retention:** What retention window (e.g., 14 or 30 days) should be set for the Lambda and ECS CloudWatch log groups?

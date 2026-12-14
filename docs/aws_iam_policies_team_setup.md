@@ -60,7 +60,7 @@ To enforce least-privilege access across the batch ETL pipeline, LLM enrichment 
 
   * **Amazon CloudWatch Logs:** Write-only (`logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents`) to `/aws/lambda/etl-pipeline` and `/aws/lambda/enrichment-pipeline` to emit structured pipeline run logs.
 
-  * **External APIs & Database:** Outbound HTTPS access to Open-Meteo, OpenWeather, OpenRouter (`openrouter/free` model router), and Supabase PostgreSQL.
+  * **External APIs & Database:** Outbound HTTPS access to Open-Meteo, OpenWeather, OpenRouter (model configured via `OPENROUTER_MODEL` in SSM Parameter Store), and Supabase PostgreSQL.
 
 * **What It Protects:** Prevents the running Lambda containers from modifying AWS infrastructure, reading unrelated SSM parameters, or pushing/deleting ECR images.
 
@@ -92,11 +92,13 @@ To enforce least-privilege access across the batch ETL pipeline, LLM enrichment 
 
 ### 5. Automation, Monitoring & Cost Protection
 
+* **Infrastructure as Code (AWS SAM / CloudFormation):** The production Lambdas, Step Functions state machine (`city-air-tracker-daily-pipeline`), EventBridge schedule (`city-air-tracker-daily-schedule`), and CloudWatch error alarms are provisioned via the `city-air-tracker-prod` stack ([`template.yaml`](../template.yaml); see [`sam_info.md`](./sam_info.md)), while IAM roles, SSM secrets, SNS alerts (`etl-pipeline-alerts`), and the SQS DLQ (`city-air-tracker-daily-dlq`) remain external shared account resources.
+
 * **GitHub Actions CI/CD Federation (OIDC):** Uses the AWS IAM OpenID Connect provider (`arn:aws:iam::<AWS_ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com`) so workflows on `main` assume `EtlDeployRole` (`sts:AssumeRoleWithWebIdentity`) for temporary per-run credentials without long-lived IAM access keys.
 
-* **Amazon EventBridge & Dead-Letter Queue (SQS):** Scheduled trigger rules managed by developers via `EtlScheduleAndObservabilityAccess` on `POWERUSER` (kept modest to stay within AWS Free Tier limits). Failed EventBridge target invocations (after EventBridge's built-in retry policy exhausts or on invocation/permission errors) are routed to `city-air-tracker-daily-dlq` (`arn:aws:sqs:us-east-2:<AWS_ACCOUNT_ID>:city-air-tracker-daily-dlq`), which authorizes `events.amazonaws.com` to call `sqs:SendMessage` via an SQS resource-based access policy.
+* **Amazon EventBridge & Dead-Letter Queue (SQS):** Scheduled trigger rules managed via SAM (`city-air-tracker-prod`) or inspected by developers via `EtlScheduleAndObservabilityAccess` on `POWERUSER` (kept modest to stay within AWS Free Tier limits). Failed EventBridge target invocations (after EventBridge's built-in retry policy exhausts or on invocation/permission errors) are routed to `city-air-tracker-daily-dlq` (`arn:aws:sqs:us-east-2:<AWS_ACCOUNT_ID>:city-air-tracker-daily-dlq`), which authorizes `events.amazonaws.com` to call `sqs:SendMessage` via an SQS resource-based access policy.
 
-* **AWS Step Functions (`StepFunctionsPipelineRole` & `EventBridgeStartStepFunctionsRole`):** Coordinates the daily 8:00 AM EST (`cron(0 13 * * ? *)` UTC) Standard workflow (`city-air-tracker-*`), invoking `etl-pipeline` first and transitioning to `enrichment-pipeline` on both success and failure (`Catch` on `States.ALL`). EventBridge assumes `EventBridgeStartStepFunctionsRole` (`states:StartExecution` scoped to `city-air-tracker-*`), and Step Functions assumes `StepFunctionsPipelineRole` (`lambda:InvokeFunction` scoped to `etl-pipeline` and `enrichment-pipeline`). Stays within the AWS Free Tier (4,000 free Standard state transitions/month vs. ~100/month used).
+* **AWS Step Functions (`StepFunctionsPipelineRole` & `EventBridgeStartStepFunctionsRole`):** Coordinates the daily 8:00 AM EST (`cron(0 13 * * ? *)` UTC) Standard workflow (`city-air-tracker-*`), invoking `etl-pipeline` first and transitioning to `enrichment-pipeline` (`max_batches: 12`) on both success and failure (`Catch` on `States.ALL`). EventBridge assumes `EventBridgeStartStepFunctionsRole` (`states:StartExecution` scoped to `city-air-tracker-*`), and Step Functions assumes `StepFunctionsPipelineRole` (`lambda:InvokeFunction` scoped to `etl-pipeline` and `enrichment-pipeline`). Stays within the AWS Free Tier (4,000 free Standard state transitions/month vs. ~124/month used).
 
 * **Amazon CloudWatch Alarms & Logging:**
 
@@ -149,6 +151,7 @@ Map the account ECR registry under `credHelpers` in `~/.docker/config.json` so `
 
 **How to use it when pushing images:**
 * **Batch ETL (`fall-practicum-py-team4`):** Prefix the push command inline (`AWS_PROFILE=etl-deploy docker push ...`) so `ecr-login` assumes `EtlDeployRole` for that command only without leaving `AWS_PROFILE` set in your shell.
+
 * **Dashboard (`fall-practicum-py-team4-dashboard`):** Leave `AWS_PROFILE` unset (or set to `default`) so `ecr-login` uses your `POWERUSER` credentials directly.
 
 ### 3. GitHub Actions CI/CD Authentication Reference (`EtlDeployRole` OIDC)

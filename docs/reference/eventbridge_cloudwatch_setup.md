@@ -34,11 +34,11 @@ The ETL catch handler routes ordinary catchable task failures to enrichment, all
 | EventBridge execution role | `EventBridgeStartStepFunctionsRole` |
 | Step Functions execution role | `StepFunctionsPipelineRole` |
 | Target input | Constant JSON; intended value `{}` (confirm saved input) |
-| Enrichment payload | `{"max_batches": 24}` (reported updated) |
+| Enrichment payload | `{"max_batches": 12}` (reported updated) |
 | Delivery retries | 2, for retryable target delivery failures |
 | Maximum event age | 1 hour |
 | Dead-letter queue | `city-air-tracker-daily-dlq` |
-| Rule status | Enabled on review screen; creation reported successful; confirm saved state |
+| Rule status | Enabled (managed by CloudFormation/SAM stack `city-air-tracker-prod`) |
 
 The rule uses a fixed UTC time; it does not adjust for daylight saving time. The first expected trigger after creation on December 12, 2026 is December 13, 2026 at 13:00 UTC (8 AM EST), assuming the rule is enabled.
 
@@ -46,9 +46,9 @@ The rule uses a fixed UTC time; it does not adjust for daylight saving time. The
 
 A single morning run provides a daily refresh while limiting calls to OpenWeather, OpenRouter and Supabase. Sequential execution allows enrichment to process records already saved by ETL without relying on a fixed delay between two separate schedules. This frequency is consistent with the team's documented daily schedule and cost-control approach.
 
-Enrichment is capped at 24 batches of up to 24 records, or 576 records per invocation. It may process fewer when the backlog is smaller. Retries and manual reruns can increase requests. Check whether daily incoming records exceed enrichment throughput and monitor OpenRouter quotas and the Lambda timeout of 900 seconds.
+Enrichment is capped at 12 batches of up to 24 records, or 288 records per invocation (configured in `template.yaml`). It may process fewer when the backlog is smaller. Retries and manual reruns can increase requests. Check whether daily incoming records exceed enrichment throughput and monitor OpenRouter quotas and the Lambda timeout of 900 seconds.
 
-For a 31-day month, the baseline is 31 workflow executions, 62 Lambda invocations, approximately 124 Standard state transitions (four states per successful execution), and up to 744 initial enrichment API requests, excluding retries and manual tests. At the documented 512 MB memory and 900-second timeout for each function, even if both ran to the full timeout each day, baseline Lambda compute would be approximately 27,900 GB-seconds per month. AWS lists monthly free allowances of 4,000 Standard state transitions, 1 million Lambda requests and 400,000 GB-seconds of Lambda compute. These estimates are modest relative to those allowances, but shared account usage, eligibility, retries, logs, external API limits and other services must be considered. The team's IAM documentation also describes a $10 monthly AWS budget alert; it is not a hard spending cap.
+For a 31-day month, the baseline is 31 workflow executions, 62 Lambda invocations, approximately 124 Standard state transitions (four states per successful execution), and up to 372 initial enrichment API requests, excluding retries and manual tests. At the documented 512 MB memory and 900-second timeout for each function, even if both ran to the full timeout each day, baseline Lambda compute would be approximately 27,900 GB-seconds per month. AWS lists monthly free allowances of 4,000 Standard state transitions, 1 million Lambda requests and 400,000 GB-seconds of Lambda compute. These estimates are modest relative to those allowances, but shared account usage, eligibility, retries, logs, external API limits and other services must be considered. The team's IAM documentation also describes a $10 monthly AWS budget alert; it is not a hard spending cap.
 
 ## 3. Manual vs. Scheduled Execution
 
@@ -59,7 +59,7 @@ For a 31-day month, the baseline is 31 workflow executions, 62 Lambda invocation
 | Runs immediately | Runs automatically once daily |
 | Uses the same state machine, Lambda functions and database | Uses the same state machine, Lambda functions and database |
 
-With identical inputs and workflow definitions, the pipeline logic is the same. The initial manual test used an enrichment limit of one batch; the daily configuration now uses 24. To reproduce a scheduled run manually, use the same current definition and target input. A manual invocation of just one Lambda is different: it bypasses Step Functions ordering and failure handling.
+With identical inputs and workflow definitions, the pipeline logic is the same. The initial manual test used an enrichment limit of one batch; the SAM-deployed daily configuration uses 12. To reproduce a scheduled run manually, use the same current definition and target input. A manual invocation of just one Lambda is different: it bypasses Step Functions ordering and failure handling.
 
 ## 4. Where to Find Logs & Execution History
 
