@@ -11,6 +11,9 @@ Use these docs to configure AWS access, deploy and verify the Lambda pipelines, 
 * [AWS SAM Deployment & Cutover](./sam_info.md)
 * [Deployment Notes & Verification Runbook](./deployment_notes.md)
 * [CloudWatch Alarm Documentation](./cloudwatch_alarm_documentation.md)
+* [EventBridge & CloudWatch Setup](./reference/eventbridge_cloudwatch_setup.md)
+* [EventBridge Dead-Letter Queue Setup](./reference/eventbridge_dlq_setup.md)
+* [Cost Review & Teardown Checklist](./cost_teardown.md)
 
 ## Architecture & Project Planning
 
@@ -62,7 +65,6 @@ Student-led deliverables and milestones setup for a 6-week course:
 
 Student-led deliverables and milestones setup for a 10-week course:
 
-- [Sprint 0]
 - [Sprint 1](./milestones/10_week/sprint1.md)
 - [Sprint 2](./milestones/10_week/sprint2.md)
 - [Sprint 3](./milestones/10_week/sprint3.md)
