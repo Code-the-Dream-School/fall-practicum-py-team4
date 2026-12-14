@@ -8,6 +8,7 @@ Use these docs to configure AWS access, deploy and verify the Lambda pipelines, 
 
 * [AWS IAM Policies & Team Setup](./aws_iam_policies_team_setup.md)
 * [AWS Lambda Deployment (`etl-pipeline` & `enrichment-pipeline`)](./lambda_deployment.md)
+* [AWS SAM Deployment & Cutover](./sam_info.md)
 * [Deployment Notes & Verification Runbook](./deployment_notes.md)
 * [CloudWatch Alarm Documentation](./cloudwatch_alarm_documentation.md)
 

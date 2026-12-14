@@ -66,7 +66,7 @@ Secrets are fetched at invocation time from SSM and are never logged or baked in
 
 ### 3. Orchestration & Monitoring
 
-- **Scheduling & Chaining *(in progress)*:** Amazon EventBridge (`cron(0 13 * * ? *)` UTC / 8:00 AM EST daily) triggers an AWS Step Functions Standard workflow (`city-air-tracker-*`), which invokes `etl-pipeline` first and transitions to `enrichment-pipeline` on both success and failure (`Catch: States.ALL`).
+- **Scheduling & Chaining:** The intended daily schedule is an EventBridge rule at `cron(0 13 * * ? *)` UTC, targeting a Standard Step Functions workflow that runs `etl-pipeline` followed by `enrichment-pipeline`, including after ETL failure. The rule and workflow are defined in the [SAM deployment runbook](./sam_info.md); the rule remains disabled in the test stack and is enabled only for production cutover. The live account currently has the workflow but no EventBridge rule, so scheduled runs are not active until that cutover.
 - **Alarms & Logs:** CloudWatch Alarms (`etl-pipeline-errors` and `enrichment-pipeline-errors`, `Errors >= 1` over 5 minutes) publish failure notifications to the `etl-pipeline-alerts` SNS topic. Execution logs stream to `/aws/lambda/etl-pipeline` and `/aws/lambda/enrichment-pipeline`. See [CloudWatch alarm documentation](./cloudwatch_alarm_documentation.md) for threshold rules and alert testing.
 
 ## Build, Push & Deploy Container Image

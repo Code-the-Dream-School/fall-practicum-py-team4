@@ -1,0 +1,241 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: City Air Tracker Lambda pipelines and daily Step Functions schedule
+
+Parameters:
+  Stage:
+    Type: String
+    Default: sam-test
+    AllowedValues:
+      - sam-test
+      - prod
+    Description: sam-test creates isolated names; prod uses the canonical resource names.
+  ImageUri:
+    Type: String
+    Description: Existing linux/amd64 image URI in the shared fall-practicum-py-team4 ECR repository.
+  ScheduleEnabled:
+    Type: String
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+    Description: Enable the daily schedule only for the production deployment.
+
+Conditions:
+  IsProduction: !Equals [!Ref Stage, prod]
+  IsScheduleEnabled: !Equals [!Ref ScheduleEnabled, "true"]
+
+Resources:
+  EtlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !If [IsProduction, etl-pipeline, !Sub "etl-pipeline-${Stage}"]
+      PackageType: Image
+      ImageUri: !Ref ImageUri
+      Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/EtlLambdaRole"
+      MemorySize: 512
+      Timeout: 900
+      EphemeralStorage:
+        Size: 512
+      ReservedConcurrentExecutions: 1
+      Architectures:
+        - x86_64
+      Environment:
+        Variables:
+          SUPABASE_URL_SSM_PARAMETER: SUPABASE_URL
+          SUPABASE_KEY_SSM_PARAMETER: SUPABASE_KEY
+          OPENWEATHER_API_KEY_SSM_PARAMETER: OPENWEATHER_API_KEY
+
+  EnrichmentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !If [IsProduction, enrichment-pipeline, !Sub "enrichment-pipeline-${Stage}"]
+      PackageType: Image
+      ImageUri: !Ref ImageUri
+      ImageConfig:
+        Command:
+          - pipeline.orchestration.enrichment_lambda_handler.lambda_handler
+      Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/EtlLambdaRole"
+      MemorySize: 512
+      Timeout: 900
+      EphemeralStorage:
+        Size: 512
+      ReservedConcurrentExecutions: 1
+      Architectures:
+        - x86_64
+      Environment:
+        Variables:
+          SUPABASE_URL_SSM_PARAMETER: SUPABASE_URL
+          SUPABASE_KEY_SSM_PARAMETER: SUPABASE_KEY
+          OPENROUTER_API_KEY_SSM_PARAMETER: OPENROUTER_API_KEY
+          OPENROUTER_MODEL_SSM_PARAMETER: OPENROUTER_MODEL
+
+  EtlErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !If [IsProduction, etl-pipeline-errors, !Sub "etl-pipeline-errors-${Stage}"]
+      AlarmDescription: Alarm when etl-pipeline reports one or more errors in five minutes.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref EtlFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !If
+          - IsProduction
+          - !Sub "arn:aws:sns:${AWS::Region}:${AWS::AccountId}:etl-pipeline-alerts"
+          - !Ref AWS::NoValue
+
+  EnrichmentErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !If [IsProduction, enrichment-pipeline-errors, !Sub "enrichment-pipeline-errors-${Stage}"]
+      AlarmDescription: Alarm when enrichment-pipeline reports one or more errors in five minutes.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref EnrichmentFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !If
+          - IsProduction
+          - !Sub "arn:aws:sns:${AWS::Region}:${AWS::AccountId}:etl-pipeline-alerts"
+          - !Ref AWS::NoValue
+
+  DailyPipeline:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: !If
+        - IsProduction
+        - city-air-tracker-daily-pipeline
+        - !Sub "city-air-tracker-${Stage}"
+      StateMachineType: STANDARD
+      RoleArn: !Sub "arn:aws:iam::${AWS::AccountId}:role/StepFunctionsPipelineRole"
+      DefinitionString: !Sub |
+        {
+          "Comment": "Run the ETL pipeline followed by enrichment, even if ETL fails.",
+          "QueryLanguage": "JSONata",
+          "StartAt": "Run ETL",
+          "States": {
+            "Run ETL": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "Output": "{% $states.result.Payload %}",
+              "Arguments": {
+                "FunctionName": "${EtlFunction.Arn}",
+                "Payload": "{% $states.input %}"
+              },
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "Lambda.ServiceException",
+                    "Lambda.AWSLambdaException",
+                    "Lambda.SdkClientException",
+                    "Lambda.TooManyRequestsException"
+                  ],
+                  "IntervalSeconds": 1,
+                  "MaxAttempts": 3,
+                  "BackoffRate": 2,
+                  "JitterStrategy": "FULL"
+                }
+              ],
+              "Next": "Run Enrichment",
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "Comment": "Continue to enrichment if ETL fails.",
+                  "Next": "Run Enrichment",
+                  "Assign": {
+                    "etl_failed": true
+                  }
+                }
+              ],
+              "Assign": {
+                "etl_failed": false
+              }
+            },
+            "Run Enrichment": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "Output": "{% $states.result.Payload %}",
+              "Arguments": {
+                "FunctionName": "${EnrichmentFunction.Arn}",
+                "Payload": {
+                  "max_batches": 1
+                }
+              },
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "Lambda.ServiceException",
+                    "Lambda.AWSLambdaException",
+                    "Lambda.SdkClientException",
+                    "Lambda.TooManyRequestsException"
+                  ],
+                  "IntervalSeconds": 1,
+                  "MaxAttempts": 3,
+                  "BackoffRate": 2,
+                  "JitterStrategy": "FULL"
+                }
+              ],
+              "Next": "Check ETL Status"
+            },
+            "Check ETL Status": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "Next": "ETL Failed",
+                  "Condition": "{% $etl_failed = true %}"
+                }
+              ],
+              "Default": "ETL Success"
+            },
+            "ETL Failed": {
+              "Type": "Fail"
+            },
+            "ETL Success": {
+              "Type": "Succeed"
+            }
+          }
+        }
+
+  DailySchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !If
+        - IsProduction
+        - city-air-tracker-daily-schedule
+        - !Sub "city-air-tracker-daily-schedule-${Stage}"
+      Description: Start the City Air Tracker Standard workflow daily at 13:00 UTC.
+      ScheduleExpression: cron(0 13 * * ? *)
+      State: !If [IsScheduleEnabled, ENABLED, DISABLED]
+      Targets:
+        - Id: DailyPipeline
+          Arn: !Ref DailyPipeline
+          RoleArn: !Sub "arn:aws:iam::${AWS::AccountId}:role/EventBridgeStartStepFunctionsRole"
+
+Outputs:
+  EtlFunctionName:
+    Description: Name of the deployed ETL Lambda function.
+    Value: !Ref EtlFunction
+  EnrichmentFunctionName:
+    Description: Name of the deployed enrichment Lambda function.
+    Value: !Ref EnrichmentFunction
+  StateMachineArn:
+    Description: ARN of the deployed Step Functions workflow.
+    Value: !Ref DailyPipeline
+  ScheduleName:
+    Description: Name of the daily EventBridge rule.
+    Value: !Ref DailySchedule
