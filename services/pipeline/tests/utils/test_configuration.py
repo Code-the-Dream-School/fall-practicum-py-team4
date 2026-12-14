@@ -1,10 +1,9 @@
-
 import os
 from unittest.mock import MagicMock, call
-
 import pytest
-
 from pipeline.utils import configuration
+
+pytestmark = pytest.mark.unit
 
 
 PARAMETER_NAMES = (

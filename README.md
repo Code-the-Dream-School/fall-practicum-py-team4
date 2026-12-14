@@ -4,10 +4,10 @@ City Air Tracker is a batch data engineering and analytics application that moni
 
 ## Architecture Overview
 
-1. **Geocoding & Planning (`etl-pipeline`):** Reads cities from `services/pipeline/config/cities.txt`, geocodes new cities to latitude/longitude using Open-Meteo, and plans missing dates against existing Supabase records.
-2. **Extraction & Transformation (`etl-pipeline`):** Pulls historical air pollution and weather data from OpenWeather, stores raw responses in Supabase, and loads transformed metrics and 7-day rolling averages into gold tables.
-3. **LLM Enrichment (`enrichment-pipeline`):** Generates natural-language air quality insights and summaries via OpenRouter and persists them to Supabase.
-4. **Cloud Orchestration & Dashboard:** Runs on AWS using containerized AWS Lambda functions orchestrated by AWS Step Functions + EventBridge, secrets stored in AWS Systems Manager (SSM) Parameter Store, and a Streamlit web dashboard hosted on AWS ECS Fargate.
+1. **Geocoding & Planning (`etl-pipeline`):** Reads cities from `services/pipeline/config/cities.txt`, checks for existing geocoding on `gold_cities` and if not found, it fetches the corresponding geocoding data using Open-Meteo API and schedules missing dates by checking against existing Supabase records on `raw_air_pollution` and `gold_air_data`.
+2. **Extraction & Transformation (`etl-pipeline`):** Pulls historical air pollution and weather data from OpenWeather, stores raw responses in `raw_air_pollution`, and loads transformed metrics into `gold_air_data`.
+3. **LLM Enrichment (`enrichment-pipeline`):** Generates natural-language air quality insights and summaries via OpenRouter and persists them to the database.
+4. **Cloud Orchestration & Dashboard:** Runs on AWS using containerized AWS Lambda functions (with reserved concurrency set to `1` to prevent overlapping runs) orchestrated by AWS Step Functions + EventBridge, secrets stored in AWS Systems Manager (SSM) Parameter Store, and a Streamlit web dashboard hosted on AWS ECS Fargate.
 
 ---
 
@@ -42,9 +42,14 @@ OPENROUTER_MODEL=openrouter/free
 
 Use `services/pipeline/run_flow.py` from the repository root to run the ETL phase, the LLM enrichment phase, or both sequentially:
 
+> **Tip:** Run the ETL pipeline in `backfill` mode first to populate the database with historical records; once populated, use `incremental` mode for daily updates.
+
 ```bash
 # Run incremental ETL only (default)
 python services/pipeline/run_flow.py --phase etl --mode incremental
+
+# Run ETL on backfill mode
+python services/pipeline/run_flow.py --phase etl --mode backfill
 
 # Run ETL for specific cities with a date cap
 python services/pipeline/run_flow.py --phase etl --mode incremental --cities "Charlotte" "Tokyo" --max-dates 3
@@ -82,7 +87,7 @@ Cloud deployment, IAM security guardrails, and operational runbooks are organize
    Configure `~/.aws/config` (`--profile etl-deploy`), `amazon-ecr-credential-helper` (`ecr-login`), and review least-privilege IAM roles and GitHub Actions OIDC policies in [AWS IAM Policies & Team Auth Setup](./docs/aws_iam_policies_team_setup.md).
 
 2. **Deploy & Invoke ETL and Enrichment Lambdas (`etl-pipeline` & `enrichment-pipeline`):**  
-   Build the shared `linux/amd64` container image, push to ECR (`fall-practicum-py-team4`), update both Lambda functions, and run manual verification invocations using [AWS Lambda Ingestion & Deployment](./docs/lambda_ingestion.md).
+   Pushes and merges to `main` automatically build and deploy the shared `linux/amd64` container image via GitHub Actions OIDC (`.github/workflows/deploy.yml`). For CI/CD failure troubleshooting, manual ECR pushes (`fall-practicum-py-team4`), and manual test invocations, see [AWS Lambda Deployment](./docs/lambda_deployment.md).
 
 3. **Deploy, Start & Stop the Streamlit Dashboard (`py4-dashboard` on ECS Fargate):**  
    Build and push `:latest` to ECR (`fall-practicum-py-team4-dashboard`), scale the Fargate service between `0` and `1` tasks, retrieve the public IP, and inspect `/ecs/py4-dashboard-task` logs using [Streamlit Dashboard Deployment & Operations](./docs/dashboard_deployment.md).

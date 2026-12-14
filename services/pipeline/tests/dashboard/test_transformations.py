@@ -1,6 +1,9 @@
 import sys
 from pathlib import Path
 import pandas as pd
+import pytest
+
+pytestmark = pytest.mark.unit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'dashboard'))
 from transformations import prepare_air_data, filter_date_range, aggregate_data, METRIC_COLUMNS

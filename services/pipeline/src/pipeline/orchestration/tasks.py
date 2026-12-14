@@ -12,7 +12,7 @@ from pipeline.extract.geocoding_cache import get_city_from_cache
 from pipeline.extract.extract import extract
 from pipeline.load.load_raw import load_raw_cities, load_raw_air_pollution
 from pipeline.transform.transform_to_gold import transform_city_data, transform_air_data
-from pipeline.transform.rolling_average import get_timestamp, fetch_historical_readings, add_rolling_average
+from pipeline.transform.rolling_average import fetch_historical_readings, prepare_rolling_average_updates
 from pipeline.load.load_gold import load_gold_cities, load_gold_air_data
 from pipeline.llm_enrich.enrich import run_enrichment
 
@@ -179,36 +179,13 @@ def calculate_rolling_averages(
     min_readings: int = 144
 ) -> tuple[int, list[dict[str, Any]]]:
     """Calculates 7-day rolling averages for multiple fields (e.g., AQI, PM2.5)
-    in a single pass, filters output."""
-    enriched_readings = full_dataset
-    if not current_batch:
-        return (0, [])
-    for field in fields:
-        enriched_readings = add_rolling_average(
-            enriched_readings,
-            field=field,
-            min_readings=min_readings,
-        )
-
-    # Discard historical readings
-    batch_start = min(get_timestamp(r, i) for i, r in enumerate(current_batch))
-    current_ts_set = {get_timestamp(r, i) for i, r in enumerate(current_batch)}
-
-    rolling7d_output = []
-    for r in enriched_readings:
-        prev = r.pop("_prev_rolling", None)
-        if r["date_time"] < batch_start:
-            continue
-
-        is_current = r["date_time"] in current_ts_set
-        rolling_changed = any(
-            prev is None or prev.get(f"{field}_rolling_7d") != r[f"{field}_rolling_7d"]
-            for field in fields
-        )
-
-        if is_current or rolling_changed:
-            rolling7d_output.append({**r, "llm_response": None})
-
+    in a single pass and filters rows ready for gold_air_data."""
+    rolling7d_output = prepare_rolling_average_updates(
+        full_dataset=full_dataset,
+        current_batch=current_batch,
+        fields=fields,
+        min_readings=min_readings,
+    )
     return (len(rolling7d_output), rolling7d_output)
 
 # Load Gold Cities
