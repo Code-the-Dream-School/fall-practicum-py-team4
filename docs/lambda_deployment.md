@@ -46,7 +46,7 @@ Invocations accept `{}` to process all pending batches (1 batch == 24 records as
 
 * **Functions:** `etl-pipeline` and `enrichment-pipeline`
 * **Packaging:** Shared container image from ECR repository `fall-practicum-py-team4` (`enrichment-pipeline` overrides the container `CMD` to invoke the enrichment handler)
-* **Compute Settings:** `512 MB` memory, `900s` timeout, `512 MB` ephemeral storage, `x86_64` architecture
+* **Compute Settings:** `512 MB` memory, `900s` timeout, `512 MB` ephemeral storage, 1 reserved concurrency (prevents overlapping runs and race conditions), `x86_64` architecture.
 * **Execution Role:** `EtlLambdaRole` (`arn:aws:iam::<AWS_ACCOUNT_ID>:role/EtlLambdaRole`) — scoped to read-only SSM access for the 5 pipeline parameters and write-only CloudWatch Logs access to `/aws/lambda/etl-pipeline` and `/aws/lambda/enrichment-pipeline`.
 * **Network:** Runs outside a private VPC with direct outbound HTTPS access to Open-Meteo, OpenWeather, OpenRouter, and Supabase PostgreSQL.
 
@@ -73,7 +73,18 @@ Secrets are fetched at invocation time from SSM and are never logged or baked in
 
 *(All CLI commands below use standard **Bash** syntax, compatible with macOS, Linux, WSL, and Windows Git Bash.)*
 
-Local deployments assume `EtlDeployRole` via `--profile etl-deploy` with `amazon-ecr-credential-helper` (`ecr-login`); automated GitHub Actions OIDC deployments on `main` are being configured.
+### Automated GitHub Actions CI/CD (`main`)
+
+Pushes and merged pull requests to `main` automatically trigger `.github/workflows/deploy.yml`:
+1. **Authenticate via OIDC:** Assumes `arn:aws:iam::<AWS_ACCOUNT_ID>:role/EtlDeployRole` (`id-token: write`) without stored AWS secrets.
+2. **Build & Push Image:** Builds the `linux/amd64` image (`--provenance=false --sbom=false`), tags it with `${{ github.sha }}`, and pushes it to `fall-practicum-py-team4`.
+3. **Sequential Rollout & Failure Handling:** Updates `etl-pipeline` first and waits (`aws lambda wait function-updated-v2`) before updating `enrichment-pipeline`. If authentication, image build/push, or the `etl-pipeline` update fails, the workflow stops immediately before touching `enrichment-pipeline`.
+4. **How to Check for Failures:** Check the **Actions → Deploy Lambda Function** workflow log in GitHub for step errors, inspect `Code.ResolvedImageUri` and `Configuration.LastUpdateStatus` via `aws lambda get-function`, or query `AssumeRoleWithWebIdentity` events in AWS CloudTrail (`us-east-2`) if OIDC authentication is rejected.
+
+### Manual Local Deployment (`--profile etl-deploy`)
+
+For local testing or manual deploys outside `main`, assume `EtlDeployRole` via `--profile etl-deploy` with `amazon-ecr-credential-helper` (`ecr-login`):
+
 
 1. **Build a Lambda-compatible `linux/amd64` image locally** (disabling OCI provenance/SBOM attestations, which Lambda rejects):
 

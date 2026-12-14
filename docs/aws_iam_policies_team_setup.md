@@ -1,4 +1,6 @@
-# AWS IAM Policies & Team Deployment Setup (`City Air Tracker`)
+# AWS IAM Policies & Team Auth Setup (`City Air Tracker`)
+
+> *This document covers IAM guardrails, least-privilege roles, GitHub Actions OIDC trust policies, and one-time local CLI/Docker authentication setup. For the deployed resource inventory and verification logs, see [`deployment_notes.md`](./deployment_notes.md). For Lambda Docker build, ECR push, and deployment commands, see [`lambda_deployment.md`](./lambda_deployment.md).*
 
 ## Architecture Guardrails: What Protects What & Who Can Access What
 
@@ -36,7 +38,7 @@ To enforce least-privilege access across the batch ETL pipeline, LLM enrichment 
 
     * **Test & Monitor `enrichment-pipeline`:** Manually invoke `arn:aws:lambda:us-east-2:<AWS_ACCOUNT_ID>:function:enrichment-pipeline` (`lambda:InvokeFunction`) and read/filter CloudWatch log streams in `arn:aws:logs:us-east-2:<AWS_ACCOUNT_ID>:log-group:/aws/lambda/enrichment-pipeline:*`.
 
-  * **Scoped ETL Deployment Access (`EtlDeployRole` via Local STS & GitHub Actions OIDC):** Short-lived session credentials required for all ETL and enrichment code/infrastructure deployments—assumed locally by `POWERUSER` members (`sts:AssumeRole` via `--profile etl-deploy`) or federated from GitHub Actions (`sts:AssumeRoleWithWebIdentity` via `arn:aws:iam::<AWS_ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com` with `StringEquals` conditions requiring `token.actions.githubusercontent.com:aud = sts.amazonaws.com` and `token.actions.githubusercontent.com:sub = repo:Code-the-Dream-School/fall-practicum-py-team4:ref:refs/heads/main`)—scoped strictly to:
+  * **Scoped ETL Deployment Access (`EtlDeployRole` via Local STS & GitHub Actions OIDC):** Short-lived session credentials required for all ETL and enrichment code/infrastructure deployments—assumed locally by `POWERUSER` members (`sts:AssumeRole` via `--profile etl-deploy`) or federated from GitHub Actions (`sts:AssumeRoleWithWebIdentity` via `arn:aws:iam::<AWS_ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com` with `StringEquals` conditions requiring `token.actions.githubusercontent.com:aud = sts.amazonaws.com` and `token.actions.githubusercontent.com:sub = repo:Code-the-Dream-School@65357669/fall-practicum-py-team4@1396633356:ref:refs/heads/main`)—scoped strictly to:
 
     * Pushing container images to `arn:aws:ecr:us-east-2:<AWS_ACCOUNT_ID>:repository/fall-practicum-py-team4` (`ecr:GetAuthorizationToken`, layer upload, and `ecr:PutImage`).
 
@@ -48,7 +50,7 @@ To enforce least-privilege access across the batch ETL pipeline, LLM enrichment 
 
 ### 2. Runtime Execution — Batch ETL & Enrichment (`etl-pipeline`, `enrichment-pipeline` & `EtlLambdaRole`)
 
-* **Who / What:** The `etl-pipeline` and `enrichment-pipeline` container Lambda functions (both `512 MB` memory, `900s` timeout, `x86_64`) assuming `EtlLambdaRole` (`arn:aws:iam::<AWS_ACCOUNT_ID>:role/EtlLambdaRole`) at runtime.
+* **Who / What:** The `etl-pipeline` and `enrichment-pipeline` container Lambda functions (both `512 MB` memory, `900s` timeout, `1` reserved concurrency, `x86_64`) assuming `EtlLambdaRole` (`arn:aws:iam::<AWS_ACCOUNT_ID>:role/EtlLambdaRole`) at runtime.
 
 * **Can Access:**
 
@@ -102,15 +104,17 @@ To enforce least-privilege access across the batch ETL pipeline, LLM enrichment 
 
   * Container Insights monitoring on `py4-dashboard-cluster` is disabled to avoid extra CloudWatch custom metric and performance log ingestion charges while retaining standard service metrics and `/ecs/py4-dashboard-task` container logs.
 
-* **ECS Scale-to-Zero Cost Control (`py4-dashboard`):** Because ECS charges no idle cluster orchestration fee, `py4-dashboard-task-service-k8ei2rie` is scaled to `Desired tasks = 0` (`--desired-count 0`) between active demos and reviews—reducing Fargate vCPU, memory, and public IPv4 charges to **\$0.00** while preserving the cluster, task definition, SSM secret mappings, and security group.
+* **ECS Scale-to-Zero Cost Control (`py4-dashboard`):** Because ECS charges no idle cluster orchestration fee, `py4-dashboard-task-service-k8ei2rie` is scaled to `Desired tasks = 0` (`--desired-count 0`) between active demos and reviews—reducing Fargate vCPU, memory, and public IPv4 charges to **$0.00** while preserving the cluster, task definition, SSM secret mappings, and security group.
+
+* **Lambda Reserved Concurrency (`1`):** Configured on both `etl-pipeline` and `enrichment-pipeline` to serialize executions (throttling overlapping triggers rather than spawning parallel containers) and cap concurrent Lambda spend.
 
 * **ECR Storage Hygiene:** The 3-image lifecycle retention rule prevents unbounded ECR storage buildup from superseded `:latest` image digests.
 
-* **AWS Budgets:** Configured with a **\$10.00 monthly cost threshold alarm** to alert the team early against unexpected Lambda, Step Functions, Fargate, ECR, or CloudWatch spend.
+* **AWS Budgets:** Configured with a **$10.00 monthly cost threshold alarm** to alert the team early against unexpected Lambda, Step Functions, Fargate, ECR, or CloudWatch spend.
 
-## Developer CLI, GitHub Actions CI/CD & Docker Build Setup
+---
 
-*(All CLI commands below use standard **Bash** syntax, compatible with macOS, Linux, WSL, and Windows Git Bash.)*
+## One-Time Developer CLI & CI/CD Authentication Setup
 
 ### 1. Configure `~/.aws/config` for Role Assumption
 
@@ -128,9 +132,9 @@ region = us-east-2
 output = json
 ```
 
-### 2. Configure `amazon-ecr-credential-helper` (`ecr-login`)
+### 2. Configure & Use `amazon-ecr-credential-helper` (`ecr-login`)
 
-Map the account ECR registry under `credHelpers` in `~/.docker/config.json` so `docker push` fetches short-lived ECR tokens automatically via active AWS CLI credentials (do **not** run `docker login`, as `ecr-login` intentionally leaves credential storage unimplemented):
+Map the account ECR registry under `credHelpers` in `~/.docker/config.json` so `docker push` fetches short-lived ECR tokens automatically via your active AWS CLI credentials (do **not** run `docker login`, as `ecr-login` intentionally leaves credential storage unimplemented):
 
 ```json
 {
@@ -141,142 +145,11 @@ Map the account ECR registry under `credHelpers` in `~/.docker/config.json` so `
 }
 ```
 
-### 3. Build, Test & Push Batch ETL Lambda Images (`fall-practicum-py-team4`)
+**How to use it when pushing images:**
+* **Batch ETL (`fall-practicum-py-team4`):** Prefix the push command inline (`AWS_PROFILE=etl-deploy docker push ...`) so `ecr-login` assumes `EtlDeployRole` for that command only without leaving `AWS_PROFILE` set in your shell.
+* **Dashboard (`fall-practicum-py-team4-dashboard`):** Leave `AWS_PROFILE` unset (or set to `default`) so `ecr-login` uses your `POWERUSER` credentials directly.
 
-1. **Build a Lambda-Compatible Image Locally:**
-   Builds a single-architecture `linux/amd64` image without multi-manifest OCI provenance/SBOM attestations (which Lambda rejects with `InvalidParameterValueException`) and loads it into your local Docker daemon (`--load`) instead of pushing immediately:
-
-   ```bash
-   docker buildx build \
-     --platform linux/amd64 \
-     --provenance=false \
-     --sbom=false \
-     -t <AWS_ACCOUNT_ID>.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4:latest \
-     --load .
-   ```
-
-2. **Test the Lambda Container Locally:**
-   Overrides the container entrypoint with `python` to verify that the handler module and function resolve cleanly inside the built image:
-
-   ```bash
-   docker run --rm --entrypoint python \
-     <AWS_ACCOUNT_ID>.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4:latest \
-     -c "from pipeline.orchestration.lambda_handler import FUNCTION_NAME; print(lambda_handler)"
-   ```
-
-3. **Push the Tested Image to ECR:**
-   Sets the active shell session to the short-lived `etl-deploy` STS profile (used automatically by `ecr-login`) and pushes the verified local image to ECR:
-
-   ```bash
-   docker push <AWS_ACCOUNT_ID>.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4:latest
-   ```
-
-4. **Deploy the New Image Digest to `etl-pipeline`:**
-   Because AWS Lambda stays locked to its previous `@sha256:` digest even after `:latest` is overwritten in ECR, run `update-function-code` to swap the function onto the newly pushed build:
-
-   ```bash
-   aws lambda update-function-code \
-     --function-name etl-pipeline \
-     --image-uri <AWS_ACCOUNT_ID>.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4:latest \
-     --profile etl-deploy \
-     --region us-east-2
-   ```
-
-5. **Verify the Function Update Completed:**
-   Lambda swaps container images asynchronously. Poll `get-function` until `State` reads `"Active"` and `LastUpdateStatus` reads `"Successful"` (confirming `900`s timeout and `512` MB memory) before triggering a test run:
-
-   ```bash
-   aws lambda get-function \
-     --function-name etl-pipeline \
-     --query "Configuration.{State:State,LastUpdateStatus:LastUpdateStatus,Timeout:Timeout,MemorySize:MemorySize}" \
-     --profile etl-deploy \
-     --region us-east-2
-   ```
-
-> **Important — Shared Image Requirement (`enrichment-pipeline`):**
-> Both `etl-pipeline` and `enrichment-pipeline` share the `fall-practicum-py-team4` ECR image. Because AWS Lambda pins each function to a specific `@sha256:` digest rather than following `:latest` automatically—and the 3-image ECR lifecycle policy expires older untagged digests—**every time a new ETL image is pushed to ECR, you must update `enrichment-pipeline` as well** to prevent `StateReasonCode: ImageDeleted` errors.
-
-6. **Deploy the Same Image Digest to `enrichment-pipeline`:**
-   Update `enrichment-pipeline` immediately after pushing `:latest` (and include this step in any GitHub Actions deployment workflow alongside `etl-pipeline`):
-
-   ```bash
-   aws lambda update-function-code \
-     --function-name enrichment-pipeline \
-     --image-uri <AWS_ACCOUNT_ID>.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4:latest \
-     --profile etl-deploy \
-     --region us-east-2
-   ```
-
-### 4. Build, Test & Push Streamlit Dashboard Images (`fall-practicum-py-team4-dashboard`)
-
-*(Note: Keep `SUPABASE_URL` and `SUPABASE_KEY` unquoted in the root `.env` file so `docker run --env-file` passes clean strings without literal quote characters. Ensure `AWS_PROFILE` is unset or set to `default` so `ecr-login` uses your `POWERUSER` credentials.)*
-
-1. **Build & Sanity-Check Locally** (from `services/pipeline/dashboard`):
-
-   ```bash
-   docker build -f Docker.dashboard -t city-air-dashboard .
-   docker run --rm -p 8501:8501 --env-file ../../../.env city-air-dashboard
-   ```
-
-2. **Tag & Push as `:latest` to ECR:**
-
-   ```bash
-   docker tag city-air-dashboard:latest <AWS_ACCOUNT_ID>.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4-dashboard:latest
-   docker push <AWS_ACCOUNT_ID>.dkr.ecr.us-east-2.amazonaws.com/fall-practicum-py-team4-dashboard:latest
-   ```
-
-   * **How updates take effect:** Because `py4-dashboard-task-service-k8ei2rie` stays scaled to `0` between sessions, scaling it back to `1` (`--desired-count 1`) automatically launches a fresh Fargate task using the newly pushed `:latest` image—no new task definition revision is required. *(If you ever push `:latest` while a task is already running at `desired-count 1`, append `--force-new-deployment` to `aws ecs update-service` to cycle the container.)*
-
-   * **AWS Console caveat:** If editing `py4-dashboard-task` in the ECS Console, enter the `:latest` tag URI manually rather than accepting the ECR image picker's `@sha256:...` digest, which would permanently lock the task definition to a single build.
-
-### 5. Start, Inspect, View Logs & Stop the ECS Fargate Dashboard (`py4-dashboard-cluster`)
-
-```bash
-# 1. Start the dashboard service (1 Fargate task, automatically pulling :latest)
-aws ecs update-service --cluster py4-dashboard-cluster --service py4-dashboard-task-service-k8ei2rie --desired-count 1 --region us-east-2
-
-# 2. Fetch the newly assigned ephemeral Public IP once the task reaches RUNNING (open http://<PUBLIC_IP>:8501)
-TASK=$(aws ecs list-tasks --cluster py4-dashboard-cluster --region us-east-2 --query "taskArns[0]" --output text)
-ENI=$(aws ecs describe-tasks --cluster py4-dashboard-cluster --tasks "$TASK" --region us-east-2 --query "tasks[0].attachments[0].details[?name=='networkInterfaceId'].value" --output text)
-aws ec2 describe-network-interfaces --network-interface-ids "$ENI" --region us-east-2 --query "NetworkInterfaces[0].Association.PublicIp" --output text
-
-# 3. Inspect recent Streamlit container logs if troubleshooting issues
-aws logs tail /ecs/py4-dashboard-task --since 30m --region us-east-2
-
-# 4. Stop the dashboard service after demos/testing to pause Fargate billing ($0.00/hr)
-aws ecs update-service --cluster py4-dashboard-cluster --service py4-dashboard-task-service-k8ei2rie --desired-count 0 --region us-east-2
-```
-
-### 6. ECR Image Lifecycle Policy Reference (`Keep Last 3 Images`)
-
-Both ECR repositories (`fall-practicum-py-team4-dashboard` and `fall-practicum-py-team4`) enforce the following lifecycle rule to purge untagged/older images beyond the 3 most recent pushes:
-
-```bash
-cat << 'EOF' > lifecycle.json
-{
-  "rules": [
-    {
-      "rulePriority": 1,
-      "description": "Keep only the 3 most recently pushed images",
-      "selection": {
-        "tagStatus": "any",
-        "countType": "imageCountMoreThan",
-        "countNumber": 3
-      },
-      "action": {
-        "type": "expire"
-      }
-    }
-  ]
-}
-EOF
-
-aws ecr put-lifecycle-policy --repository-name fall-practicum-py-team4-dashboard --lifecycle-policy-text file://lifecycle.json --region us-east-2
-aws ecr put-lifecycle-policy --repository-name fall-practicum-py-team4 --lifecycle-policy-text file://lifecycle.json --region us-east-2
-rm -f lifecycle.json
-```
-
-### 7. GitHub Actions CI/CD Authentication Reference (`EtlDeployRole` OIDC)
+### 3. GitHub Actions CI/CD Authentication Reference (`EtlDeployRole` OIDC)
 
 * **Configured IAM Identity Provider:** `arn:aws:iam::<AWS_ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com` (Audience: `sts.amazonaws.com`).
 * **`EtlDeployRole` Trust Policy (`Version: 2012-10-17`):** Retains account-level `sts:AssumeRole` for local team deployments alongside `sts:AssumeRoleWithWebIdentity` scoped strictly to `main`:
@@ -302,7 +175,7 @@ rm -f lifecycle.json
       "Condition": {
         "StringEquals": {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-          "token.actions.githubusercontent.com:sub": "repo:Code-the-Dream-School/fall-practicum-py-team4:ref:refs/heads/main"
+          "token.actions.githubusercontent.com:sub": "repo:Code-the-Dream-School@65357669/fall-practicum-py-team4@1396633356:ref:refs/heads/main"
         }
       }
     }
