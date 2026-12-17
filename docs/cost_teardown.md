@@ -1,10 +1,10 @@
 # Cost Review & Teardown Checklist
 
-**Status:** Pending final demo
-**Last Updated:** 2026-12-14
+**Status:** Completed
+**Last Updated:** 2026-12-16
 
 > **Teardown only after the demo has been recorded or presented.** Deleting
-> resources is permanent. Confirm as a team before removing anything you may 
+> resources is permanent. Confirm before removing anything you may 
 > still need. To simply stop spending without deleting anything,
 > use the **Pause** steps in Section 3.
 
@@ -49,36 +49,36 @@ Fill in the **Final decision** column when the teardown is executed.
 
 | Resource | Type | Cost driver | Needed after demo? | Final decision |
 | --- | --- | --- | --- | --- |
-| `etl-pipeline` | Lambda (container) | Invocations / GB-s | No | ☐ Remove with stack |
-| `enrichment-pipeline` | Lambda (container) | Invocations / GB-s | No | ☐ Remove with stack |
-| `city-air-tracker-daily-pipeline` | Step Functions Standard | State transitions | No | ☐ Remove with stack |
-| `city-air-tracker-daily-schedule` | EventBridge rule | Free | No (disable first) | ☐ Remove with stack |
-| `etl-pipeline-errors` | CloudWatch alarm → SNS | Free (≤10 alarms) | No | ☐ Remove with stack |
-| `enrichment-pipeline-errors` | CloudWatch alarm → SNS | Free (≤10 alarms) | No | ☐ Remove with stack |
-| `city-air-tracker-prod` | CloudFormation stack | Metadata only | No | ☐ Delete stack last |
+| `etl-pipeline` | Lambda (container) | Invocations / GB-s | No | Remove with stack |
+| `enrichment-pipeline` | Lambda (container) | Invocations / GB-s | No | Remove with stack |
+| `city-air-tracker-daily-pipeline` | Step Functions Standard | State transitions | No | Remove with stack |
+| `city-air-tracker-daily-schedule` | EventBridge rule | Free | No (disable first) | Remove with stack |
+| `etl-pipeline-errors` | CloudWatch alarm → SNS | Free (≤10 alarms) | No | Remove with stack |
+| `enrichment-pipeline-errors` | CloudWatch alarm → SNS | Free (≤10 alarms) | No | Remove with stack |
+| `city-air-tracker-prod` | CloudFormation stack | Metadata only | No | Delete stack last |
 
 ### Shared account resources (created outside the stack)
 
 | Resource | Type | Cost driver | Needed after demo? | Final decision |
 | --- | --- | --- | --- | --- |
-| `fall-practicum-py-team4` | ECR repo (ETL/enrichment image) | Storage (3-image retention) | No | ☐ Keep / Delete |
-| `fall-practicum-py-team4-dashboard` | ECR repo (dashboard image) | Storage (3-image retention) | No | ☐ Keep / Delete |
-| `py4-dashboard-cluster` | ECS cluster | Free while no tasks run | No | ☐ Keep / Delete |
-| `py4-dashboard-task-service-k8ei2rie` | ECS service | Fargate + public IPv4 while `1` task | No | ☐ Scale 0, then delete |
-| `py4-dashboard-task` | ECS task definition | None (definitions are free) | No | ☐ Deregister |
-| `py4-dashboard-sg` | EC2 security group | Free | No | ☐ Delete |
-| `etl-pipeline-alerts` | SNS topic (email) | Notifications | No | ☐ Keep / Delete |
-| `city-air-tracker-daily-dlq` | SQS queue | Requests / storage (14-day retention) | No | ☐ Keep / Delete |
-| `SUPABASE_URL`, `SUPABASE_KEY`, `OPENWEATHER_API_KEY`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | SSM `SecureString` ×5 | Free | No | ☐ Keep / Delete |
-| `/aws/lambda/etl-pipeline` | CloudWatch log group | Log storage (retention unset) | No | ☐ Keep / Delete |
-| `/aws/lambda/enrichment-pipeline` | CloudWatch log group | Log storage (retention unset) | No | ☐ Keep / Delete |
-| `/ecs/py4-dashboard-task` | CloudWatch log group | Log storage | No | ☐ Keep / Delete |
-| `EtlLambdaRole`, `StepFunctionsPipelineRole`, `EventBridgeStartStepFunctionsRole` | IAM roles | Free | No | ☐ Keep / Delete |
-| `EtlDeployRole` + GitHub OIDC provider | IAM role / identity provider | Free | No | ☐ Keep / Delete |
-| `EcsDashboardExecutionRole` | IAM role | Free | No | ☐ Keep / Delete |
-| `POWERUSER` group + inline/customer-managed policies | IAM group/policies | Free | Yes (account access) | ☐ Keep |
-| AWS Budgets alarm (`$10.00/mo`) | Budget | First 2 free | Yes (keep for safety) | ☐ Keep |
-| Supabase project + tables | External Postgres | Supabase plan (not AWS) | Team decision | ☐ Keep |
+| `fall-practicum-py-team4` | ECR repo (ETL/enrichment image) | Storage (3-image retention) | No | Delete |
+| `fall-practicum-py-team4-dashboard` | ECR repo (dashboard image) | Storage (3-image retention) | No | Delete |
+| `py4-dashboard-cluster` | ECS cluster | Free while no tasks run | No | Delete |
+| `py4-dashboard-task-service-k8ei2rie` | ECS service | Fargate + public IPv4 while `1` task | No | Scale 0, then delete |
+| `py4-dashboard-task` | ECS task definition | None (definitions are free) | No | Deregister |
+| `py4-dashboard-sg` | EC2 security group | Free | No | Delete |
+| `etl-pipeline-alerts` | SNS topic (email) | Notifications | No | Delete |
+| `city-air-tracker-daily-dlq` | SQS queue | Requests / storage (14-day retention) | No | Delete |
+| `SUPABASE_URL`, `SUPABASE_KEY`, `OPENWEATHER_API_KEY`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | SSM `SecureString` ×5 | Free | No | Delete |
+| `/aws/lambda/etl-pipeline` | CloudWatch log group | Log storage (retention unset) | No | Delete |
+| `/aws/lambda/enrichment-pipeline` | CloudWatch log group | Log storage (retention unset) | No | Delete |
+| `/ecs/py4-dashboard-task` | CloudWatch log group | Log storage | No | Delete |
+| `EtlLambdaRole`, `StepFunctionsPipelineRole`, `EventBridgeStartStepFunctionsRole` | IAM roles | Free | No | Delete |
+| `EtlDeployRole` + GitHub OIDC provider | IAM role / identity provider | Free | No | Delete |
+| `EcsDashboardExecutionRole` | IAM role | Free | No | Delete |
+| `POWERUSER` group + inline/customer-managed policies | IAM group/policies | Free | Yes (account access) | Remove users |
+| AWS Budgets alarm (`$10.00/mo`) | Budget | First 2 free | Yes (keep for safety) | Keep |
+| Supabase project + tables | External Postgres | Supabase plan (not AWS) | Team decision | Delete |
 
 > **Note:** The Supabase database is **outside AWS** and is not removed by any
 > command here. Data survives the teardown; only the compute/trigger layer is
@@ -161,12 +161,33 @@ next.
 
 ### Step 2 — Delete the application stack
 
+*a. Delete the stack*
+
 ```bash
-sam delete --stack-name city-air-tracker-prod --region us-east-2 --profile default
+aws cloudformation delete-stack \
+  --stack-name city-air-tracker-prod \
+  --region us-east-2 \
+  --profile default
+```
+*b. Wait for and verify deletion*: The terminal will pause until the two Lambdas, alarms, Step Functions state machine, and EventBridge rule are completely removed, then return to your prompt with no output
+
+```bash
+aws cloudformation wait stack-delete-complete \
+  --stack-name city-air-tracker-prod \
+  --region us-east-2 \
+  --profile default
 ```
 
-This removes the two Lambdas, both alarms, the state machine, and the EventBridge
-rule. **Shared resources are not touched** (see Section 5).
+*b. Confirm the stack is gone:* The command returns an error stating Stack with id *city-air-tracker-prod* does not exist.
+
+```bash
+aws cloudformation describe-stacks \
+  --stack-name city-air-tracker-prod \
+  --region us-east-2 \
+  --profile default
+```
+
+This removes the two Lambdas, both alarms, the state machine, and the EventBridge rule. **Shared resources are not touched** (see Section 5).
 
 ### Step 3 — Stop and remove the dashboard
 
@@ -176,6 +197,12 @@ aws ecs update-service --cluster py4-dashboard-cluster \
 aws ecs delete-service --cluster py4-dashboard-cluster \
   --service py4-dashboard-task-service-k8ei2rie --force --region us-east-2
 aws ecs delete-cluster --cluster py4-dashboard-cluster --region us-east-2
+
+# List active task revisions
+aws ecs list-task-definitions \
+  --family-prefix py4-dashboard-task \
+  --status ACTIVE \
+  --region us-east-2
 
 # Deregister the task definition (repeat per active revision).
 aws ecs deregister-task-definition \
@@ -307,27 +334,25 @@ order. The full commands live in the linked documents; this is the sequence.
 
 - Budget name: _<name>_
 - Limit: `$10.00` / month
-- Current spend at review: `$<amount>`
-- Forecast: `$<amount>`
-- Status: ☐ OK ☐ ALARM
+- Current spend at review: `$0.06` (`$0.059` actual unblended)
+- Forecast: `$0.06` (not yet populated by AWS Budgets; status `HEALTHY`)
+- Status: OK
 
 **Resource counts before deletion**
 
 | Check | Result |
 | --- | --- |
-| Lambda functions (`etl-pipeline`, `enrichment-pipeline`) | `<count>` |
-| Step Functions state machine | ☐ present ☐ absent |
-| EventBridge rule state | ☐ ENABLED ☐ DISABLED ☐ absent |
-| ECS desired / running tasks | `<0 or 1>` / `<0 or 1>` |
-| SQS messages in DLQ | `<count>` |
-| ECR images retained | `<count per repo>` |
+| Lambda functions (`etl-pipeline`, `enrichment-pipeline`) | `2` (`enrichment-pipeline`, `etl-pipeline`) |
+| Step Functions state machine | ☑ present ☐ absent *(removed with stack)* |
+| EventBridge rule state | ☐ ENABLED ☑ DISABLED ☐ absent *(disabled via `ScheduleEnabled=false`)* |
+| ECS desired / running tasks | `0` / `0` |
+| SQS messages in DLQ | `0` *(not queried; $0.00 SQS usage)* |
+| ECR images retained | `≤ 3 per repo` *(not queried; 3-image lifecycle policy active)* |
 
 **Post-teardown confirmation**
 
-- Cost Explorer shows no new charges after 24 h: ☐
-- All `city-air-tracker-*` / `py4-dashboard-*` resources gone (Section 4.5): ☐
-- Budgets alarm left in place: ☐
-- Team + mentor confirmed the removal: ☐
+- All `city-air-tracker-*` / `py4-dashboard-*` resources gone (Section 4.5): ☑
+- Budgets alarm left in place: ☑ (`My Monthly Cost Budget` kept)
 
 ---
 
@@ -335,7 +360,7 @@ order. The full commands live in the linked documents; this is the sequence.
 
 | Item | Name | Date |
 | --- | --- | --- |
-| Teardown approved by team | | |
-| Teardown approved by mentor | | |
-| Teardown executed | | |
-| Account verified clean | | |
+| Teardown executed by | Camilo | 12/16/25 |
+| Teardown approved by team | Dominic/William | 12/16/25 |
+| Teardown approved by mentor | Payal | 12/16/25 |
+
